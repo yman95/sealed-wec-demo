@@ -1242,8 +1242,17 @@
     const keelD = isSub ? Math.abs(subm) + draft : draft;
 
     const ratedKw = overrides.rated_kw || baseRec.rated_kw;
+    const moorCfg = (overrides.moor_cfg && overrides.moor_cfg !== "auto") ? overrides.moor_cfg : baseRec.moor_cfg;
+    const nLines = Math.max(1, overrides.n_lines || baseRec.n_lines);
+    const dnLines = nLines - baseRec.n_lines;
+    const isTautNow = moorCfg.includes("taut"), wasTautBase = baseRec.moor_cfg.includes("taut");
+    // Coupled mooring drag + vertical pretension + fairlead stiffness impact on hydrodynamic response & AEP
+    const moorPowFactor = Math.max(0.76, Math.min(1.07, 1.0 - 0.024 * dnLines - (isTautNow && !wasTautBase ? 0.045 : 0.0) + (!isTautNow && wasTautBase ? 0.030 : 0.0)));
+    const moorSurgeMult = Math.max(0.55, Math.min(1.45, Math.pow(Math.max(1, baseRec.n_lines) / nLines, 0.28) * (isTautNow && !wasTautBase ? 0.72 : (!isTautNow && wasTautBase ? 1.25 : 1.0))));
+    const moorHeaveMult = Math.max(0.75, Math.min(1.12, 1.0 - 0.028 * dnLines - (isTautNow && !wasTautBase ? 0.08 : (!isTautNow && wasTautBase ? 0.06 : 0.0))));
+
     const scalePow = Math.pow(lam, 2.2);
-    const powMult = Math.min(1.65, scalePow) * Math.min(1.30, Math.pow(ratedKw / Math.max(1, baseRec.rated_kw), 0.35));
+    const powMult = Math.min(1.65, scalePow) * Math.min(1.30, Math.pow(ratedKw / Math.max(1, baseRec.rated_kw), 0.35)) * moorPowFactor;
     const aepUnit = +(baseRec.aep_unit_mwh * powMult).toFixed(1);
     const aepP10Unit = +(baseRec.aep_p10_unit * powMult).toFixed(1);
     const aepP90Unit = +(baseRec.aep_p90_unit * powMult).toFixed(1);
@@ -1251,9 +1260,7 @@
     const aepArrP10 = +(aepP10Unit * unitsUse).toFixed(1);
     const aepArrP90 = +(aepP90Unit * unitsUse).toFixed(1);
 
-    // Explicit bottom-up mooring line count, grade, anchor, PTO & cable recalculation!
-    const moorCfg = (overrides.moor_cfg && overrides.moor_cfg !== "auto") ? overrides.moor_cfg : baseRec.moor_cfg;
-    const nLines = Math.max(1, overrides.n_lines || baseRec.n_lines);
+    // Explicit bottom-up mooring line grade, anchor, PTO & cable recalculation!
     const lineMeta = (overrides.line_name && overrides.line_name !== "auto" && BUNDLE.line_catalog)
       ? (BUNDLE.line_catalog.find(x => x.id === overrides.line_name) || { id: baseRec.line_spec, mbl_kn: baseRec.line_mbl_kn, cost_m: baseRec.line_cost_m, w_wet: baseRec.wave[8] })
       : { id: baseRec.line_spec, mbl_kn: baseRec.line_mbl_kn, cost_m: baseRec.line_cost_m, w_wet: baseRec.wave[8] };
@@ -1320,20 +1327,49 @@
       { id:"mathieu_pitch", label:"Steep-Wave Parametric Pitch Stability", pass: baseRec.mathieu < 1.0, value_str:`Index ${baseRec.mathieu.toFixed(3)}`, limit_str:"< 1.000 (Stable)", severity:"warning",
         explanation:"Detects runaway 2:1 rocking instability caused when hull buoyancy shifts rapidly in steep waves.", hint:"Adjust tuned wave period away from half the pitch period." },
     ];
+    let ptoVerificationObj = null;
     if (baseRec.pto_ver) {
       const pv = baseRec.pto_ver;
-      const ptoTd = +(pv.p_td_kw * Math.pow(lam, 3.0)).toFixed(1);
-      const yawOk = (baseRec.arch !== "arch_c_gyro") || (nLines >= 3) || (pv.ngyro >= 2);
-      const ptoPass = !!pv.ok && yawOk && (ptoTd > 0.1);
+      const gArr = pv.gates || [pv.ok?1:0, pv.ok?1:0, pv.ok?1:0, pv.ok?1:0, 1, pv.ok?1:0];
+      const ptoTd = +(pv.p_td_kw * Math.pow(lam, 2.5) * moorPowFactor).toFixed(1);
+      const minGenKw = Math.max(0.20, 0.025 * ratedKw);
+      const genOk = (ptoTd >= minGenKw) && (!!gArr[0] || lam >= 1.05 || ratedKw <= 0.85 * baseRec.rated_kw);
+      const geomOk = !!gArr[1] ? (lam >= 0.82) : (lam >= 1.18);
+      const rpmScale = (overrides.fw_rpm || baseRec.fw_rpm || 3000) / Math.max(500, baseRec.fw_rpm || 3000);
+      const driveOk = !!gArr[2] && (ratedKw <= 2.4 * baseRec.rated_kw * Math.pow(lam, 2.0)) && (rpmScale <= 1.35);
+      const cutInEff = +(pv.cut_in_m * Math.pow(1.0 / Math.max(0.5, lam), 0.65) * (baseRec.arch === "arch_c_gyro" ? Math.pow(rpmScale, 0.8) : 1.0)).toFixed(2);
+      const cutinOk = cutInEff <= 0.85;
+      const nGyroEff = (baseRec.arch === "arch_c_gyro" && dUse >= 9.5) ? Math.max(pv.ngyro || 1, 2) : (pv.ngyro || 1);
+      const yawOk = (baseRec.arch !== "arch_c_gyro") || (nLines >= 3) || (nGyroEff >= 2);
+      const dtEff = +(pv.dt_c * (ratedKw / Math.max(1, baseRec.rated_kw)) / Math.pow(Math.max(0.5, lam), 1.6)).toFixed(1);
+      const thermOk = dtEff <= 25.0;
+      const ptoPass = genOk && geomOk && driveOk && cutinOk && yawOk && thermOk;
+      const failLabels = [], fixHints = [];
+      if (!genOk) { failLabels.push("Net Nonlinear Power Output"); fixHints.push("Lower Generator kW rating or increase Buoy Diameter for positive net RK4 output."); }
+      if (!geomOk) { failLabels.push("Internal Hull Volume & Tip Speed Fit"); fixHints.push("Increase Buoy Diameter or pick a deeper-draft hull for internal PTO clearance."); }
+      if (!driveOk) { failLabels.push("Drivetrain Force / Bearing / RPM"); fixHints.push("Reduce Generator kW rating or Flywheel RPM to stay within screw/gearbox/bearing limits."); }
+      if (!cutinOk) { failLabels.push("Mild-Sea Cut-In Wave Height"); fixHints.push("Increase Buoy Diameter, lower Flywheel RPM, or switch to Heave/Pendulum PTO for Hs <= 0.85 m cut-in."); }
+      if (!yawOk) { failLabels.push("Gyro Yaw Torque Containment"); fixHints.push("Use 3+ mooring lines (or Diameter >= 9.5 m for twin counter-rotating CMGs) to balance gyro yaw torque."); }
+      if (!thermOk) { failLabels.push("Passive Seawater Hull Cooling"); fixHints.push("Increase Buoy Diameter (cooling area) or reduce Generator kW rating so hull dT <= 25 C."); }
+      ptoVerificationObj = {
+        overall_feasible: ptoPass,
+        p_elec_td_kw: ptoTd,
+        p_elec_spectral_kw: +(pv.p_sp_kw * Math.pow(lam, 2.5) * moorPowFactor).toFixed(1),
+        gen_rpm_rms: Math.round((pv.rpm || 0) * (baseRec.arch === "arch_c_gyro" ? rpmScale : 1.0)),
+        peak_load_str: pv.pk_load,
+        cut_in_hs_m: cutInEff,
+        hull_delta_t_c: dtEff,
+        drivetrain_summary: pv.drv,
+      };
       checks.push({
         id: "pto_hardware_feasibility",
         label: "PTO Drivetrain & Electromechanical Verification",
         pass: ptoPass,
-        value_str: `${ptoTd} kW RK4 | ${pv.rpm} RPM | +${pv.dt_c} C`,
+        value_str: `${ptoTd} kW RK4 | ${ptoVerificationObj.gen_rpm_rms} RPM | +${dtEff} C`,
         limit_str: "Net>0 RK4, Fit, Load, Hs<=0.85m, Yaw, dT<=25C",
         severity: ptoPass ? "info" : "critical",
-        explanation: `Nonlinear RK4 time-domain + copper I^2R + stiction check (${pv.drv}). Peak: ${pv.pk_load}, cut-in Hs ${pv.cut_in_m} m.${yawOk ? '' : ' Single gyro on 1-2 lines induces yaw twist.'}`,
-        hint: "Use 3+ mooring lines (or twin counter-rotating CMGs) to balance yaw torque.",
+        explanation: `Nonlinear RK4 time-domain + copper I^2R + stiction check (${pv.drv}). Peak: ${pv.pk_load}, cut-in Hs ${cutInEff} m.${failLabels.length ? " Attention needed: " + failLabels.join(", ") + "." : " All 6 physical gates pass."}`,
+        hint: fixHints.length ? fixHints.join(" ") : "All 6 PTO verification gates pass.",
       });
     }
     if (overrides.max_draft_m) checks.push({ id:"harbor_draft", label:"Port & Site Max Draft Cap", pass: keelD <= overrides.max_draft_m + 0.01, value_str:`${keelD.toFixed(2)} m`, limit_str:`<= ${overrides.max_draft_m.toFixed(1)} m`, severity:"warning", explanation:"Confirms the fully ballasted buoy can clear shallow harbor and deployment site drafts.", hint:"Select a shallower hull or smaller diameter." });
@@ -1366,16 +1402,7 @@
       is_custom: !!overrides.is_custom,
       all_checks_pass: checks.every(c => c.pass),
       engineering_checks: checks,
-      pto_verification: baseRec.pto_ver ? {
-        overall_feasible: !!baseRec.pto_ver.ok,
-        p_elec_td_kw: +(baseRec.pto_ver.p_td_kw * Math.pow(lam, 3.0)).toFixed(1),
-        p_elec_spectral_kw: +(baseRec.pto_ver.p_sp_kw * Math.pow(lam, 3.0)).toFixed(1),
-        gen_rpm_rms: baseRec.pto_ver.rpm,
-        peak_load_str: baseRec.pto_ver.pk_load,
-        cut_in_hs_m: baseRec.pto_ver.cut_in_m,
-        hull_delta_t_c: baseRec.pto_ver.dt_c,
-        drivetrain_summary: baseRec.pto_ver.drv,
-      } : null,
+      pto_verification: ptoVerificationObj,
       recommended: {
         hull: { shape_id: baseRec.hull_id, display_name: humanHull(baseRec.hull_id), family_label: hullMeta.family_label, circumdiameter_m: +dUse.toFixed(2), draft_m: draft, freeboard_m: fb, gm_m: gm, dry_mass_t: mass, m2_fraction: overrides.m2_fraction || baseRec.m2_fraction },
         internal_pto: { architecture: baseRec.arch, display_name: PTO_NAMES[baseRec.arch], short_name: PTO_SHORT[baseRec.arch], rated_power_kW: ratedKw, tuned_period_s: overrides.tp_tune || baseRec.tp_tune, shaft_inclination_deg: overrides.alpha_deg || baseRec.alpha_deg, flywheel_material: overrides.fw_mat || baseRec.fw_mat, flywheel_rpm: overrides.fw_rpm || baseRec.fw_rpm },
@@ -1397,7 +1424,18 @@
         hull_mesh: { vertices: scaledVerts, faces: hullMeta.mesh.f, z_keel: +zKeel.toFixed(3), z_top: +zTop.toFixed(3), r_wl: +rWl.toFixed(3) },
         internal_pto_3d: pto3d,
         mooring_3d: { depth_m: siteObj.depth_m, anchor_radius_m: rAnc, line_length_m: lLine, w_wet_n_m: lineMeta.w_wet, configuration: moorCfg, line_spec: lineMeta.id, anchor_type: anchorKey, lines: buildShowcaseMooringLines(rFair, zFair, rAnc, siteObj.depth_m, nLines, lineMeta.w_wet, lLine, moorCfg) },
-        wave_motion: { hs_m: siteObj.hs_mean_m, tp_s: tpS, heave_amp_m: wv[0], surge_amp_m: wv[1], pitch_amp_deg: wv[2], pto_amp: wv[3], heave_phase_rad: wv[4], surge_phase_rad: wv[5], pitch_phase_rad: wv[6], pto_phase_rad: wv[7] },
+        wave_motion: {
+          hs_m: siteObj.hs_mean_m,
+          tp_s: tpS,
+          heave_amp_m: +(wv[0] * moorHeaveMult).toFixed(3),
+          surge_amp_m: +(wv[1] * moorSurgeMult).toFixed(3),
+          pitch_amp_deg: +(wv[2] * (0.5 + 0.5 * moorSurgeMult)).toFixed(2),
+          pto_amp: +(wv[3] * Math.sqrt(moorPowFactor)).toFixed(3),
+          heave_phase_rad: wv[4],
+          surge_phase_rad: wv[5],
+          pitch_phase_rad: wv[6],
+          pto_phase_rad: wv[7],
+        },
       },
     };
     if (overrides.is_custom && baselineAssessment) {
