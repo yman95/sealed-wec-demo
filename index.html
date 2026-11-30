@@ -190,6 +190,14 @@
         <label class="fld">Target kW / Unit<input id="inTargetKw" type="number" min="5" max="1000" step="5" value="60"/></label>
         <label class="fld">Units in Array<input id="inUnits" type="number" min="1" max="100" value="2"/></label>
       </div>
+      <label class="fld">What-If LCOE Normalization
+        <select id="inSizingMode">
+          <option value="fixed_units">Fixed Unit Count &amp; kW (Raw Scale)</option>
+          <option value="iso_annual_mwh">Iso-Energy Target (Lock Site MWh/yr, Auto Units &amp; kW)</option>
+          <option value="iso_farm_mw">Iso-Capacity Target (Lock Array kW, Auto Units &amp; kW)</option>
+          <option value="auto_unit_kw">Auto-Match Generator kW to Hull Size</option>
+        </select>
+      </label>
       <label class="fld">Manufacturing Shape Filter
         <select id="inFabFilter">
           <option value="all">All 12 Representative Showcase Shapes</option>
@@ -1228,8 +1236,8 @@
   function buildShowcaseAssessment(siteObj, recKey, overrides={}) {
     const baseRec = BUNDLE.records[recKey];
     const hullMeta = BUNDLE.hulls.find(h => h.id === baseRec.hull_id);
+    const sizingMode = overrides.sizing_mode || "fixed_units";
     const dUse = overrides.d_circ || baseRec.d_ref;
-    const unitsUse = Math.max(1, overrides.units || baseRec.units_ref);
     const offgrid = overrides.offgrid !== undefined ? overrides.offgrid : baseRec.offgrid;
     const lam = dUse / baseRec.d_ref;
     const draft = +(baseRec.draft_ref * lam).toFixed(2);
@@ -1241,7 +1249,10 @@
     const isSub = subm < -1e-4;
     const keelD = isSub ? Math.abs(subm) + draft : draft;
 
-    const ratedKw = overrides.rated_kw || baseRec.rated_kw;
+    const autoKw = (sizingMode === "auto_unit_kw" || sizingMode === "iso_farm_mw" || sizingMode === "iso_annual_mwh");
+    const ratedKw = autoKw
+      ? +Math.max(5.0, Math.min(2000.0, baseRec.rated_kw * Math.pow(lam, 2.2))).toFixed(1)
+      : (overrides.rated_kw || baseRec.rated_kw);
     const moorCfg = (overrides.moor_cfg && overrides.moor_cfg !== "auto") ? overrides.moor_cfg : baseRec.moor_cfg;
     const nLines = Math.max(1, overrides.n_lines || baseRec.n_lines);
     const dnLines = nLines - baseRec.n_lines;
@@ -1252,10 +1263,20 @@
     const moorHeaveMult = Math.max(0.75, Math.min(1.12, 1.0 - 0.028 * dnLines - (isTautNow && !wasTautBase ? 0.08 : (!isTautNow && wasTautBase ? 0.06 : 0.0))));
 
     const scalePow = Math.pow(lam, 2.2);
-    const powMult = Math.min(1.65, scalePow) * Math.min(1.30, Math.pow(ratedKw / Math.max(1, baseRec.rated_kw), 0.35)) * moorPowFactor;
+    const powMult = Math.min(2.40, scalePow) * Math.min(1.30, Math.pow(ratedKw / Math.max(1, baseRec.rated_kw), 0.35)) * moorPowFactor;
     const aepUnit = +(baseRec.aep_unit_mwh * powMult).toFixed(1);
     const aepP10Unit = +(baseRec.aep_p10_unit * powMult).toFixed(1);
     const aepP90Unit = +(baseRec.aep_p90_unit * powMult).toFixed(1);
+
+    let unitsUse = Math.max(1, overrides.units || baseRec.units_ref);
+    if (sizingMode === "iso_farm_mw") {
+      const targetFarmKw = baselineAssessment ? (baselineAssessment.recommended.internal_pto.rated_power_kW * (baselineAssessment.recommended.economics.units || baseRec.units_ref)) : (baseRec.rated_kw * baseRec.units_ref);
+      unitsUse = Math.max(1, Math.ceil(targetFarmKw / Math.max(1.0, ratedKw)));
+    } else if (sizingMode === "iso_annual_mwh") {
+      const targetArrMwh = baselineAssessment ? baselineAssessment.recommended.economics.aep_array_mwh : (baseRec.aep_unit_mwh * baseRec.units_ref);
+      unitsUse = Math.max(1, Math.ceil(targetArrMwh / Math.max(0.1, aepUnit)));
+    }
+
     const aepArr = +(aepUnit * unitsUse).toFixed(1);
     const aepArrP10 = +(aepP10Unit * unitsUse).toFixed(1);
     const aepArrP90 = +(aepP90Unit * unitsUse).toFixed(1);
@@ -1299,6 +1320,15 @@
     const lcoe = +((fcr * capexTotal + opexYr) / Math.max(1.0, aepArr)).toFixed(3);
     const lcoeLow = +((fcr * capexP10 + 0.90 * opexYr) / Math.max(1.0, aepArrP90)).toFixed(3);
     const lcoeHigh = +((fcr * capexP90 + 1.15 * opexYr) / Math.max(1.0, aepArrP10)).toFixed(3);
+
+    const baseLoadMwh = (overrides.is_custom && baselineAssessment)
+      ? +(0.55 * baselineAssessment.recommended.economics.aep_array_mwh).toFixed(1)
+      : +(0.55 * aepArr).toFixed(1);
+    const usefulDelivMwh = offgrid ? +Math.min(0.99 * aepArr, baseLoadMwh * 0.99).toFixed(1) : +(aepArr * (unitsUse > 1 ? 0.965 : 1.0)).toFixed(1);
+    const spilledLossPct = offgrid ? +Math.max(0.0, (1.0 - usefulDelivMwh / Math.max(1.0, aepArr)) * 100.0).toFixed(1) : (unitsUse > 1 ? 3.5 : 0.0);
+    const lcoeDelivered = +((fcr * capexTotal + opexYr) / Math.max(1.0, usefulDelivMwh)).toFixed(3);
+    const meanArrKw = Math.max(0.05, aepArr * 1000.0 / 8766.0);
+    const specCapexMean = Math.round(capexTotal * 1000.0 / meanArrKw);
 
     const incPrice = overrides.diesel_usd_per_l ? Math.max(baseRec.incumbent_lcoe, overrides.diesel_usd_per_l * 0.31) : baseRec.incumbent_lcoe;
     const annSav = aepArr * incPrice - opexYr;
@@ -1410,8 +1440,11 @@
         performance: { aep_p50_MWh_yr: aepUnit, aep_p10_MWh_yr: aepP10Unit, aep_p90_MWh_yr: aepP90Unit, capacity_factor_pct: baseRec.cf_pct, capture_width_ratio_pct: baseRec.cwr_pct },
         confidence: { badge: baseRec.conf_badge || "High Confidence (Calibrated)", wecsim_calibration_mult: baseRec.cal_mult || 1.0 },
         economics: {
+          units: unitsUse, sizing_mode: sizingMode,
           aep_array_mwh: aepArr, aep_array_p10_mwh: aepArrP10, aep_array_p90_mwh: aepArrP90, availability: baseRec.avail || 0.95, fcr_pct: baseRec.fcr_pct || 10.79,
           lcoe_usd_kwh: lcoe, lcoe_low_usd_kwh: lcoeLow, lcoe_high_usd_kwh: lcoeHigh,
+          specific_capex_usd_per_kw_mean: specCapexMean,
+          lcoe_normalized: { sizing_mode: sizingMode, lcoe_gross_wec_usd_kwh: lcoe, lcoe_delivered_usd_kwh: lcoeDelivered, useful_delivered_mwh_yr: usefulDelivMwh, spilled_or_wake_loss_pct: spilledLossPct, specific_capex_usd_per_kw_mean: specCapexMean },
           capex_total_kUSD: capexTotal, capex_p10_kUSD: capexP10, capex_p90_kUSD: capexP90, opex_total_kUSD_yr: opexYr,
           capex_breakdown_array_kUSD: { hull_and_ballast: cHullK, internal_pto: cPtoK, mooring_lines: cLinesK, anchors: cAnchorsK, export_cable: cCableK, installation_marine: cInstallK, dev_and_contingency: cDevContK },
         },
@@ -1446,6 +1479,9 @@
         delta_aep_mwh_yr: +(aepArr - bEc.aep_array_mwh).toFixed(1),
         delta_aep_pct: +(((aepArr / Math.max(0.1, bEc.aep_array_mwh)) - 1.0)*100.0).toFixed(1),
         delta_lcoe_usd_kwh: +(lcoe - bEc.lcoe_usd_kwh).toFixed(3),
+        delta_delivered_lcoe_usd_kwh: +(lcoeDelivered - ((bEc.lcoe_normalized && bEc.lcoe_normalized.lcoe_delivered_usd_kwh) || bEc.lcoe_usd_kwh)).toFixed(3),
+        units_active: unitsUse,
+        delta_units: +(unitsUse - (bEc.units || baseRec.units_ref)),
         delta_capex_kUSD: +(capexTotal - bEc.capex_total_kUSD).toFixed(1),
         delta_dry_mass_t: +(mass - bR.hull.dry_mass_t).toFixed(1),
         delta_anchor_radius_m: +(rAnc - bR.mooring_and_anchors.anchor_radius_m).toFixed(1),
@@ -1514,7 +1550,7 @@
     $("legCrest").textContent = `Crest +${ampHalf} m`;
 
     $("kpiDesign").textContent = hName;
-    $("kpiDesignSub").textContent = `${pShort} | ${h.circumdiameter_m} m wide | ${m.n_lines}x ${lName}`;
+    $("kpiDesignSub").textContent = `${pShort} | ${h.circumdiameter_m} m | ${econ.units || 1}x ${p.rated_power_kW} kW | ${m.n_lines}x ${lName}`;
     $("kpiConfBadge").textContent = (rec.confidence && rec.confidence.badge) ? rec.confidence.badge.split(" (")[0] : "Calibrated";
 
     $("kpiAep").textContent = `${econ.aep_array_mwh} MWh/yr`;
@@ -1524,7 +1560,9 @@
     $("kpiLcoe").textContent = `$${econ.lcoe_usd_kwh.toFixed(3)}/kWh`;
     const lLo = (econ.lcoe_low_usd_kwh ?? econ.lcoe_usd_kwh*0.75).toFixed(2), lHi = (econ.lcoe_high_usd_kwh ?? econ.lcoe_usd_kwh*1.45).toFixed(2);
     const cLo = (econ.capex_p10_kUSD ?? Math.round(econ.capex_total_kUSD*0.85)), cHi = (econ.capex_p90_kUSD ?? Math.round(econ.capex_total_kUSD*1.25));
-    $("kpiLcoeDelta").textContent = `LCOE $${lLo}–$${lHi} | CAPEX $${econ.capex_total_kUSD.toFixed(0)}k ($${cLo}k–$${cHi}k)`;
+    const lnorm = econ.lcoe_normalized || {};
+    const delivNote = (lnorm.lcoe_delivered_usd_kwh !== undefined) ? `Deliv $${lnorm.lcoe_delivered_usd_kwh.toFixed(3)}/kWh | ` : "";
+    $("kpiLcoeDelta").textContent = `${delivNote}LCOE $${lLo}–$${lHi} | CAPEX $${econ.capex_total_kUSD.toFixed(0)}k ($${cLo}k–$${cHi}k)`;
 
     $("kpiSafety").textContent = `${uls.sf_mbl_3h.toFixed(2)}x Storm SF`;
     $("kpiSafetySub").textContent = `${uls.uls_pass ? 'PASS' : 'FAIL'} (DNV 1.85x) | ${aName}`;
@@ -1586,8 +1624,8 @@
       $("deltaSummaryBox").innerHTML = `
         <div><b>Optimal Reference:</b> ${cmp.baseline_hull_label || humanHull(cmp.baseline_hull)} + ${cmp.baseline_pto_label || PTO_SHORT[cmp.baseline_pto]}</div>
         <div style="margin-top:5px;">Annual Energy Change: ${fmtD(cmp.delta_aep_mwh_yr,' MWh/yr')} (${cmp.delta_aep_pct}%)</div>
-        <div>Energy Cost Change: ${fmtD(cmp.delta_lcoe_usd_kwh,' $/kWh',true)}</div>
-        <div>Upfront CAPEX Change: ${fmtD(cmp.delta_capex_kUSD,'k',true)}</div>
+        <div>Gross LCOE Change: ${fmtD(cmp.delta_lcoe_usd_kwh,' $/kWh',true)}${cmp.delta_delivered_lcoe_usd_kwh !== undefined ? ` | Delivered LCOE: ${fmtD(cmp.delta_delivered_lcoe_usd_kwh,' $/kWh',true)}` : ''}</div>
+        <div>Upfront CAPEX Change: ${fmtD(cmp.delta_capex_kUSD,'k',true)}${cmp.delta_units !== undefined ? ` | Active Units: <b>${cmp.units_active}x</b> (${cmp.delta_units>=0?'+':''}${cmp.delta_units})` : ''}</div>
         <div>Buoy Mass: ${fmtD(cmp.delta_dry_mass_t,' t',true)} | Footprint: ${fmtD(cmp.delta_anchor_radius_m,' m',true)}</div>
         <div>Storm Safety: ${fmtD(cmp.delta_uls_sf,'x')} | 20-Yr NPV: ${fmtD(cmp.delta_npv_kUSD,'k')}</div>`;
     } else {
@@ -1626,7 +1664,7 @@
           <li><b>Power Export Cable &amp; Marine Installation:</b> \$${((brk.export_cable||0)+(brk.installation_marine||0)).toFixed(1)}k</li>
           <li><b>Engineering &amp; 10% Contingency:</b> \$${(brk.dev_and_contingency||0).toFixed(1)}k</li>
         </ul>
-        <div class="formula-box">Total CAPEX = \$${ec.capex_total_kUSD.toFixed(1)}k (AACE Class-4 -15%/+25% range: \$${ec.capex_p10_kUSD}k – \$${ec.capex_p90_kUSD}k)<br/>LCOE = (FCR [${ec.fcr_pct}%] * CAPEX + OPEX [\$${ec.opex_total_kUSD_yr}k/yr]) / (${ec.aep_array_mwh} MWh * 1000) = \$${ec.lcoe_usd_kwh.toFixed(3)}/kWh<br/>Full Cost Range (combining CAPEX &amp; P10–P90 Energy): \$${ec.lcoe_low_usd_kwh} – \$${ec.lcoe_high_usd_kwh}/kWh</div>`;
+        <div class="formula-box">Total CAPEX = \$${ec.capex_total_kUSD.toFixed(1)}k (AACE Class-4 -15%/+25% range: \$${ec.capex_p10_kUSD}k – \$${ec.capex_p90_kUSD}k)<br/>Gross WEC LCOE = (FCR [${ec.fcr_pct}%] * CAPEX + OPEX [\$${ec.opex_total_kUSD_yr}k/yr]) / (${ec.aep_array_mwh} MWh * 1000) = \$${ec.lcoe_usd_kwh.toFixed(3)}/kWh<br/>${ec.lcoe_normalized ? `Useful Load-Delivered LCOE (${ec.lcoe_normalized.sizing_mode}): <b>\$${ec.lcoe_normalized.lcoe_delivered_usd_kwh.toFixed(3)}/kWh</b> (${ec.lcoe_normalized.useful_delivered_mwh_yr} MWh/yr useful delivered, ${ec.lcoe_normalized.spilled_or_wake_loss_pct}% curtailed/wake loss, Specific CAPEX \$${(ec.lcoe_normalized.specific_capex_usd_per_kw_mean||0).toLocaleString()}/kW_mean)<br/>` : ''}Full Cost Range (combining CAPEX &amp; P10–P90 Energy): \$${ec.lcoe_low_usd_kwh} – \$${ec.lcoe_high_usd_kwh}/kWh</div>`;
     }
     $("calcModal").style.display = "flex";
   }
@@ -1645,6 +1683,7 @@
         }
       }
       const ass = buildShowcaseAssessment(sObj, bestKey, {
+        sizing_mode: $("inSizingMode").value || "fixed_units",
         units: parseInt($("inUnits").value, 10) || sObj.default_units,
         rated_kw: parseFloat($("inTargetKw").value) || sObj.default_kw,
         offgrid: $("inOffgrid").value === "1",
@@ -1664,6 +1703,7 @@
       lat: parseFloat($("inLat").value), lon: parseFloat($("inLon").value),
       use_case: $("inUseCase").value, target_rated_kw: parseFloat($("inTargetKw").value),
       units: parseInt($("inUnits").value, 10), offgrid_local_use: $("inOffgrid").value === "1",
+      sizing_mode: $("inSizingMode").value || "fixed_units",
       diesel_usd_per_l: parseFloat($("inDiesel").value), include_3d_scene: true,
       constraints: {
         fabrication_filter: $("inFabFilter").value,
@@ -1684,6 +1724,7 @@
       if (!BUNDLE.records[recKey]) { setStatus("Combination not in 18-hull showcase"); return; }
       const ass = buildShowcaseAssessment(sObj, recKey, {
         is_custom: true,
+        sizing_mode: $("inSizingMode").value || "fixed_units",
         d_circ: parseFloat($("custDcirc").value),
         m2_fraction: parseFloat($("custM2").value),
         units: parseInt($("inUnits").value, 10),
@@ -1719,8 +1760,9 @@
       max_draft_m: $("inMaxDraft").value ? parseFloat($("inMaxDraft").value) : null,
       max_anchor_radius_m: $("inMaxAncR").value ? parseFloat($("inMaxAncR").value) : null,
       units: parseInt($("inUnits").value, 10), offgrid_local_use: $("inOffgrid").value === "1",
+      sizing_mode: $("inSizingMode").value || "fixed_units",
       diesel_usd_per_l: parseFloat($("inDiesel").value), include_3d_scene: true,
-      baseline_assessment: baselineAssessment ? { recommended: baselineAssessment.recommended, customer_roi: baselineAssessment.customer_roi } : null,
+      baseline_assessment: baselineAssessment ? { recommended: baselineAssessment.recommended, customer_roi: baselineAssessment.customer_roi, microgrid_uptime: baselineAssessment.microgrid_uptime } : null,
     };
     const r = await apiFetch("/api/v1/customize", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(pl) });
     const data = await r.json();
@@ -1774,6 +1816,7 @@
     $("custHull").onchange = updateHullDesc; $("custArch").onchange = updatePtoOptionVisibility;
     $("custDcirc").oninput = () => { $("lblDcirc").textContent=`${$("custDcirc").value} m`; };
     $("custM2").oninput = () => { $("lblM2").textContent = `${Math.round(parseFloat($("custM2").value)*100)}%`; };
+    $("inSizingMode").onchange = () => { if (activeAssessment && activeAssessment.is_custom) runCustomize(); else runRecommend(); };
     $("btnRecommend").onclick = runRecommend;
     $("btnApplyCustom").onclick = runCustomize;
     $("btnResetBaseline").onclick = () => { if (baselineAssessment) { syncRightControlsFromAssessment(baselineAssessment); renderAssessment(baselineAssessment); setStatus("Reset to Site-Optimal"); } };
