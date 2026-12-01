@@ -9,7 +9,7 @@ Interactive 60 FPS WebGL1 3D engineering showcase for hermetically sealed, singl
 ## Capabilities in This Public Showcase
 
 * **Interactive 60 FPS WebGL1 3D Viewport:**
-  * Orbit, pan, zoom, switch camera presets (**Hull & Cutaway PTO** vs. **Full Mooring & Seabed**), toggle **X-Ray Cutaway** opacity to inspect the sealed internal PTO kinematics, and toggle live linear **Airy Wave Animation**.
+  * Orbit, pan, zoom, switch camera presets (**Hull & Cutaway PTO** vs. **Full Mooring & Seabed**), toggle **X-Ray Cutaway** opacity to inspect the **exact cavity-fitted** sealed internal PTO kinematics (zero wall protrusion even on tapered wedge hulls) and animated rotary pendulum / flywheel motion, and switch **Ocean Wave Spreading Regimes** (`Moderate Spread s=4`, `Narrow Swell`, `Broad Wind-Sea`, `Bimodal Crossed`, or `Unidirectional 1D`) to visualize multi-directional short-crested ocean waves and 6-DOF buoy response.
 * **Curated 10-Site North American Wave Atlas & 18-Hull Architectural Showcase:**
   * Explore **10 reference coastal & offshore test sites** (Port Hardy BC, Humboldt Bay CA, Sitka AK, Newport/PacWave OR, US Atlantic NY/NJ, Gulf of Maine, Hawaii North Shore, Grand Banks NL, San Francisco Offshore, S. California Channel).
   * Compare **18 representative hull geometries** spanning canonical buoys, filleted/chamfered low-drag hulls, slender spars, CalWave-style & CETO-style submerged stealth bodies, multiple concave/convex curved-wall degrees & bilge-fillet hybrids, tapered frustums (`0.60x–1.25x`), and asymmetric pitching hulls paired with **3 sealed internal PTO architectures**:

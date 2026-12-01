@@ -263,6 +263,15 @@
               <option value="desalination_deferrable">Desalination RO (+35% Buffer)</option>
             </select>
           </label>
+          <label class="fld">Ocean Wave Spreading Regime
+            <select id="inWaveSpread">
+              <option value="moderate_spread" selected>Realistic Multi-Dir Sea (s=4, +-35 deg)</option>
+              <option value="narrow_swell">Narrow Long-Period Swell (s=15)</option>
+              <option value="broad_windsea">Broad Local Wind-Sea (s=1.5)</option>
+              <option value="bimodal_crossed">Bimodal Crossed Swell + Wind-Sea</option>
+              <option value="unidirectional">Idealized Long-Crested (1D Swell)</option>
+            </select>
+          </label>
         </div>
       </details>
 
@@ -954,6 +963,7 @@
     } else if (pto.architecture === "arch_b_pendulum") {
       gpuBuffers.ptoBob = buildSphereMesh(pto.bob_radius, 14, 18, [0.13, 0.77, 0.37]);
       gpuBuffers.ptoArm = buildCylinderMesh(Math.max(0.06, 0.03 * hm.r_wl), pto.arm_length_m, 10, [0.98, 0.80, 0.08]);
+      gpuBuffers.ptoHub = buildCylinderMesh(Math.max(0.14, 0.05 * hm.r_wl), Math.max(0.20, 0.08 * hm.r_wl), 14, [0.98, 0.80, 0.08]);
     } else {
       gpuBuffers.ptoFw = buildSpokedFlywheelMesh(pto.flywheel_radius, pto.flywheel_thickness);
       const rg = pto.gimbal_radius, tg = Math.max(0.12, 0.14 * rg);
@@ -1077,17 +1087,46 @@
     if (!scene3d) return;
     const wm=scene3d.wave_motion, hm=scene3d.hull_mesh, m=scene3d.mooring_3d;
     const ext = viewMode==="hull" ? Math.max(24, 3.1*hm.r_wl) : Math.max(60, 1.3*m.anchor_radius_m);
-    const N=34, amp=0.5*wm.hs_m, lamW=Math.max(14, 1.56*wm.tp_s*wm.tp_s), kw=2*Math.PI/lamW, om=2*Math.PI/wm.tp_s;
+    const N=36, amp=0.5*wm.hs_m, lamW=Math.max(14, 1.56*wm.tp_s*wm.tp_s), kw=2*Math.PI/lamW, om=2*Math.PI/wm.tp_s;
     const pos=[], norm=[], col=[], phaseT=waveAnimOn?tSec:0.0;
-    const hFn = x => amp * Math.cos(kw * x - om * phaseT);
-    const nFn = x => { const sl = -amp * kw * Math.sin(kw * x - om * phaseT); const l = Math.hypot(sl, 1); return [-sl/l, 1/l, 0]; };
+    const comps = (Array.isArray(wm.directional_components) && wm.directional_components.length > 0) ? wm.directional_components : null;
+    const evalWave = (x, zGL) => {
+      if (!comps) {
+        const y = amp * Math.cos(kw * x - om * phaseT);
+        const sl = -amp * kw * Math.sin(kw * x - om * phaseT);
+        const l = Math.hypot(sl, 1);
+        return [y, [-sl/l, 1/l, 0]];
+      }
+      let y = 0.0, dEdx = 0.0, dEdz = 0.0;
+      for (let k=0; k<comps.length; k++) {
+        const c = comps[k];
+        const arg = c.kx * x - c.ky * zGL - c.omega * phaseT + c.phase_rad;
+        const ca = c.amp_m * Math.cos(arg), sa = c.amp_m * Math.sin(arg);
+        y += ca;
+        dEdx -= c.kx * sa;
+        dEdz += c.ky * sa;
+      }
+      const l = Math.hypot(dEdx, 1.0, dEdz);
+      return [y, [-dEdx/l, 1.0/l, -dEdz/l]];
+    };
+    const ys = new Array(N+1), ns = new Array(N+1);
+    for (let i=0; i<=N; i++) {
+      ys[i] = new Float32Array(N+1); ns[i] = new Array(N+1);
+      const x = -ext + (2*ext*i)/N;
+      for (let j=0; j<=N; j++) {
+        const z = -ext + (2*ext*j)/N;
+        const [yv, nv] = evalWave(x, z);
+        ys[i][j] = yv; ns[i][j] = nv;
+      }
+    }
     for (let i=0; i<N; i++) {
       const x0=-ext+(2*ext*i)/N, x1=-ext+(2*ext*(i+1))/N;
-      const y0=hFn(x0), y1=hFn(x1), c0=waveHeightColor(y0, amp), c1=waveHeightColor(y1, amp), n0=nFn(x0), n1=nFn(x1);
       for (let j=0; j<N; j++) {
         const z0=-ext+(2*ext*j)/N, z1=-ext+(2*ext*(j+1))/N;
-        pushTri(pos,norm,col, [x0,y0,z0],[x0,y0,z1],[x1,y1,z1], c0,c0,c1, n0,n0,n1);
-        pushTri(pos,norm,col, [x0,y0,z0],[x1,y1,z1],[x1,y1,z0], c0,c1,c1, n0,n1,n1);
+        const y00=ys[i][j], y01=ys[i][j+1], y10=ys[i+1][j], y11=ys[i+1][j+1];
+        const c00=waveHeightColor(y00, amp), c01=waveHeightColor(y01, amp), c10=waveHeightColor(y10, amp), c11=waveHeightColor(y11, amp);
+        pushTri(pos,norm,col, [x0,y00,z0],[x0,y01,z1],[x1,y11,z1], c00,c01,c11, ns[i][j],ns[i][j+1],ns[i+1][j+1]);
+        pushTri(pos,norm,col, [x0,y00,z0],[x1,y11,z1],[x1,y10,z0], c00,c11,c10, ns[i][j],ns[i+1][j+1],ns[i+1][j]);
       }
     }
     if (!gpuBuffers.dynamicWave) gpuBuffers.dynamicWave = { bPos: gl.createBuffer(), bNorm: gl.createBuffer(), bCol: gl.createBuffer() };
@@ -1126,8 +1165,12 @@
     // Matched wave eta(0,t) = A*cos(-om*t): buoy motion = Re{ xi * exp(-i*om*t) }
     const heave = 0.70*wm.heave_amp_m*Math.cos(phase + phH);
     const surge = 0.65*wm.surge_amp_m*Math.cos(phase + phS);
+    const sway = 0.65*(wm.sway_amp_m || 0.0)*Math.cos(phase - 0.85);
+    const rollR = ((wm.roll_amp_deg || 0.0)*Math.PI/180.0)*0.75*Math.cos(phase + 0.62);
     const pitchR = (wm.pitch_amp_deg*Math.PI/180.0)*0.70*Math.cos(phase + phP);
-    const hullM = mat4Mul(mat4Translate(surge, heave, 0), mat4RotateZ(-pitchR));
+    const yawR = ((wm.yaw_amp_deg || 0.0)*Math.PI/180.0)*0.70*Math.cos(0.65*phase + 0.35);
+    let hullM = mat4Mul(mat4Translate(surge, heave, -sway), mat4RotateY(yawR));
+    hullM = mat4Mul(hullM, mat4Mul(mat4RotateX(rollR), mat4RotateZ(-pitchR)));
 
     drawMesh(gpuBuffers.opaqueHull, hullM, VP, 1.0);
     if (cutawayOn && gpuBuffers.innerHull) {
@@ -1138,28 +1181,34 @@
     if (cutawayOn && gpuBuffers.cutBezel) drawMesh(gpuBuffers.cutBezel, hullM, VP, 1.0);
 
     const pto = scene3d.internal_pto_3d;
-    drawMesh(gpuBuffers.ballast, mat4Mul(hullM, mat4Translate(0, pto.ballast_disc.z_center, 0)), VP, 1.0);
+    const xc = pto.x_center || 0.0;
+    const bxOff = (pto.ballast_disc && typeof pto.ballast_disc.x_center === "number") ? pto.ballast_disc.x_center : xc;
+    drawMesh(gpuBuffers.ballast, mat4Mul(hullM, mat4Translate(bxOff, pto.ballast_disc.z_center, 0)), VP, 1.0);
     drawMesh(gpuBuffers.cgMesh, mat4Mul(hullM, mat4Translate(...toGL(pto.cg_point))), VP, 1.0);
     drawMesh(gpuBuffers.cbMesh, mat4Mul(hullM, mat4Translate(...toGL(pto.cb_point))), VP, 1.0);
 
     if (pto.architecture === "arch_a_heave") {
       const yMid = 0.5*(pto.rail_z_min+pto.rail_z_max);
-      drawMesh(gpuBuffers.ptoRail, mat4Mul(hullM, mat4Translate(0, yMid, -pto.rail_offset_y)), VP, 1.0);
-      drawMesh(gpuBuffers.ptoRail, mat4Mul(hullM, mat4Translate(0, yMid, +pto.rail_offset_y)), VP, 1.0);
+      drawMesh(gpuBuffers.ptoRail, mat4Mul(hullM, mat4Translate(xc, yMid, -pto.rail_offset_y)), VP, 1.0);
+      drawMesh(gpuBuffers.ptoRail, mat4Mul(hullM, mat4Translate(xc, yMid, +pto.rail_offset_y)), VP, 1.0);
       const q4 = Math.min(pto.stroke_limit_m*0.72, 0.85*wm.pto_amp)*Math.cos(phase + phQ);
-      drawMesh(gpuBuffers.ptoMain, mat4Mul(hullM, mat4Translate(0, pto.z_center+q4, 0)), VP, 1.0);
+      drawMesh(gpuBuffers.ptoMain, mat4Mul(hullM, mat4Translate(xc, pto.z_center+q4, 0)), VP, 1.0);
     } else if (pto.architecture === "arch_b_pendulum") {
-      const phi = Math.min(0.85, 1.15*wm.pto_amp)*Math.cos(phase + phQ), alR = pto.alpha_deg*Math.PI/180.0;
-      const pivM = mat4Mul(hullM, mat4Mul(mat4Translate(0, pto.z_pivot, 0), mat4Mul(mat4RotateX(alR), mat4RotateZ(phi))));
-      drawMesh(gpuBuffers.ptoArm, mat4Mul(pivM, mat4Translate(0, -0.5*pto.arm_length_m, 0)), VP, 1.0);
-      drawMesh(gpuBuffers.ptoBob, mat4Mul(pivM, mat4Translate(0, -pto.arm_length_m, 0)), VP, 1.0);
+      const phiAmp = Math.min(0.82, Math.max(0.36, 2.6 * (wm.pto_amp || 0.15)));
+      const phi = phiAmp * (0.85 * Math.cos(phase + phQ) + 0.15 * Math.cos(1.37 * phase - 0.5));
+      const alR = pto.alpha_deg*Math.PI/180.0;
+      const pivM = mat4Mul(hullM, mat4Mul(mat4Translate(xc, pto.z_pivot, 0), mat4RotateX(alR)));
+      if (gpuBuffers.ptoHub) drawMesh(gpuBuffers.ptoHub, mat4Mul(pivM, mat4RotateX(Math.PI/2)), VP, 1.0);
+      const swingM = mat4Mul(pivM, mat4RotateZ(phi));
+      drawMesh(gpuBuffers.ptoArm, mat4Mul(swingM, mat4Translate(0, -0.5*pto.arm_length_m, 0)), VP, 1.0);
+      drawMesh(gpuBuffers.ptoBob, mat4Mul(swingM, mat4Translate(0, -pto.arm_length_m, 0)), VP, 1.0);
     } else {
       // Coupled gyroscopic gimbal precession driven by hull pitch angular velocity tau_gyro = omega_pitch x H_fw
       const eps = Math.min(1.05, Math.max(0.18, 1.15*wm.pto_amp))*Math.cos(phase + phQ);
       const rpm = Math.max(150.0, pto.flywheel_rpm || 450.0);
       const spinRate = Math.min(28.0, 0.024 * rpm);
       const spin = waveAnimOn ? tSec * spinRate : 0.0;
-      const mountM = mat4Mul(hullM, mat4Translate(0, pto.z_center, 0));
+      const mountM = mat4Mul(hullM, mat4Translate(xc, pto.z_center, 0));
       drawMesh(gpuBuffers.ptoTrunnion, mountM, VP, 1.0);
       const gM = mat4Mul(mountM, mat4RotateX(eps));
       drawMesh(gpuBuffers.ptoGimbal, gM, VP, 1.0);
@@ -1299,7 +1348,14 @@
     const scalePow = Math.pow(lam, 2.2);
     const ctrlMode = overrides.control_mode || "passive";
     const ctrlGain = ctrlMode === "phase_latching" ? 1.16 : (ctrlMode === "causal_pi_velocity" ? 1.22 : (ctrlMode === "declutching" ? 1.09 : 1.0));
-    const powMult = Math.min(2.40, scalePow) * Math.min(1.30, Math.pow(ratedKw / Math.max(1, baseRec.rated_kw), 0.35)) * moorPowFactor * ctrlGain;
+    const spreadMode = overrides.sea_state_mode || ($("inWaveSpread") && $("inWaveSpread").value) || "moderate_spread";
+    const isHeaveArch = baseRec.arch === "arch_a_heave";
+    const spreadPowFactor = spreadMode === "unidirectional" ? 1.00 : (
+      isHeaveArch
+        ? (spreadMode === "narrow_swell" ? 0.992 : (spreadMode === "broad_windsea" ? 0.945 : (spreadMode === "bimodal_crossed" ? 0.960 : 0.978)))
+        : (spreadMode === "narrow_swell" ? 0.885 : (spreadMode === "broad_windsea" ? 0.625 : (spreadMode === "bimodal_crossed" ? 0.785 : 0.745)))
+    );
+    const powMult = Math.min(2.40, scalePow) * Math.min(1.30, Math.pow(ratedKw / Math.max(1, baseRec.rated_kw), 0.35)) * moorPowFactor * ctrlGain * spreadPowFactor;
     const aepUnit = +(baseRec.aep_unit_mwh * powMult).toFixed(1);
     const aepP10Unit = +(baseRec.aep_p10_unit * powMult).toFixed(1);
     const aepP90Unit = +(baseRec.aep_p90_unit * powMult).toFixed(1);
@@ -1452,24 +1508,69 @@
     const scaledVerts = hullMeta.mesh.v.map(p => [+(p[0]*dUse).toFixed(3), +(p[1]*dUse).toFixed(3), +(p[2]*dUse).toFixed(3)]);
     const zKeel = hullMeta.mesh.z_keel_n * dUse, zTop = hullMeta.mesh.z_top_n * dUse, hh = Math.max(0.5, zTop - zKeel);
     const rWl = 0.5 * dUse, rIn = 0.72 * rWl * (hullMeta.side_profile === "stepped_spar" ? 0.65 : 1.0);
-    const rFw = +Math.min(2.25, 0.42*rWl, 0.34*hh).toFixed(3);
+    const cav = (hullMeta.mesh && Array.isArray(hullMeta.mesh.cav) && hullMeta.mesh.cav.length >= 7) ? hullMeta.mesh.cav : null;
+    const xcCav = cav ? +(cav[0] * dUse).toFixed(3) : 0.0;
+    const rCavSafe = cav ? Math.max(0.28, cav[1] * dUse) : rIn;
+    const zCavLo = cav ? (cav[2] * dUse) : (zKeel + 0.16 * hh);
+    const zCavHi = cav ? (cav[3] * dUse) : (zTop - 0.10 * hh);
+    const hCav = Math.max(0.45, zCavHi - zCavLo);
+    const balXc = cav ? +(cav[4] * dUse).toFixed(3) : xcCav;
+    const balR = cav ? +Math.max(0.24, cav[5] * dUse).toFixed(3) : +(0.62*rIn).toFixed(3);
+    const balZ = cav ? +(cav[6] * dUse).toFixed(3) : +(zKeel + 0.12*hh).toFixed(3);
+    const mH = +Math.max(0.28, Math.min(0.18*hh, 0.22*hCav)).toFixed(3);
+    const sLim = +Math.max(0.12, 0.44*hCav - 0.5*mH).toFixed(3);
+    const rFw = +Math.min(2.25, 0.52*rCavSafe, 0.36*hCav).toFixed(3);
     const pto3d = {
       architecture: baseRec.arch,
-      ballast_disc: { z_center: +(zKeel + 0.12*hh).toFixed(3), radius: +(0.62*rIn).toFixed(3), height: +Math.max(0.18, 0.08*hh).toFixed(3) },
-      cg_point: [0, 0, +(baseRec.cg_z_ref*lam).toFixed(3)],
-      cb_point: [0, 0, +(zKeel + 0.45*draft).toFixed(3)],
+      x_center: xcCav,
+      ballast_disc: { x_center: balXc, z_center: balZ, radius: balR, height: +Math.max(0.18, 0.08*hh).toFixed(3) },
+      cg_point: [xcCav, 0, +(baseRec.cg_z_ref*lam).toFixed(3)],
+      cb_point: [balXc, 0, +(zKeel + 0.45*draft).toFixed(3)],
       z_keel: +zKeel.toFixed(3), z_top: +zTop.toFixed(3),
-      z_center: +(zKeel + 0.44*hh).toFixed(3),
-      mass_radius: +(0.46*rIn).toFixed(3), mass_height: +Math.max(0.35, 0.16*hh).toFixed(3),
-      stroke_limit_m: +(0.34*hh).toFixed(3),
-      rail_z_min: +(zKeel + 0.18*hh).toFixed(3), rail_z_max: +(zTop - 0.10*hh).toFixed(3), rail_offset_y: +(0.48*rIn).toFixed(3),
-      z_pivot: +(zKeel + 0.72*hh).toFixed(3), arm_length_m: +Math.min(0.65*rWl, 0.48*hh).toFixed(3), alpha_deg: overrides.alpha_deg || baseRec.alpha_deg,
-      bob_radius: +Math.max(0.28, Math.min(0.28*rIn, 0.24*hh)).toFixed(3),
-      flywheel_radius: rFw, flywheel_thickness: +Math.max(0.22, 0.28*rFw).toFixed(3), gimbal_radius: +(1.18*rFw).toFixed(3),
+      z_center: +(0.5*(zCavLo + zCavHi)).toFixed(3),
+      mass_radius: +Math.max(0.20, 0.46*rCavSafe).toFixed(3), mass_height: mH,
+      stroke_limit_m: sLim,
+      rail_z_min: +zCavLo.toFixed(3), rail_z_max: +zCavHi.toFixed(3), rail_offset_y: +Math.max(0.16, 0.50*rCavSafe).toFixed(3),
+      z_pivot: +(zCavLo + 0.80*hCav).toFixed(3), arm_length_m: +Math.max(0.32, Math.min(0.68*rCavSafe, 0.56*hCav)).toFixed(3), alpha_deg: overrides.alpha_deg || baseRec.alpha_deg,
+      bob_radius: +Math.max(0.22, Math.min(0.26*rCavSafe, 0.20*hCav)).toFixed(3),
+      flywheel_radius: rFw, flywheel_thickness: +Math.max(0.20, 0.28*rFw).toFixed(3), gimbal_radius: +(1.14*rFw).toFixed(3),
       flywheel_rpm: overrides.fw_rpm || baseRec.fw_rpm, flywheel_material: overrides.fw_mat || baseRec.fw_mat,
     };
     const rFair = +(baseRec.fair_r_m * lam).toFixed(2), zFair = +(baseRec.fair_z_m * lam).toFixed(2);
     const tpS = +(siteObj.te_mean_s / 0.8572).toFixed(2), wv = baseRec.wave || [0.4,0.35,4.5,0.35,0.15,-1.57,-1.25,-0.45,175];
+    const buildJsDirComps = (hs, tp, mode) => {
+      if (mode === "unidirectional") return [];
+      const dirsDeg = mode === "bimodal_crossed"
+        ? [-22, -6, 8, 22, 34, 48, 62, 74, -38]
+        : (mode === "narrow_swell" ? [-20, -14, -9, -4, 0, 4, 9, 14, 20]
+          : (mode === "broad_windsea" ? [-72, -52, -34, -18, 0, 18, 34, 52, 72]
+            : [-48, -34, -22, -10, 0, 10, 22, 34, 48]));
+      const sExp = mode === "narrow_swell" ? 15.0 : (mode === "broad_windsea" ? 1.5 : 4.0);
+      const om0 = 2.0 * Math.PI / Math.max(2.0, tp);
+      const wt = dirsDeg.map((d, idx) => {
+        const r = d * Math.PI / 180.0;
+        const wDir = mode === "bimodal_crossed"
+          ? (0.62 * Math.exp(-0.5 * Math.pow((d - 2) / 14, 2)) + 0.48 * Math.exp(-0.5 * Math.pow((d - 52) / 18, 2)))
+          : Math.pow(Math.max(0.05, Math.cos(0.5 * r)), 2.0 * sExp);
+        const fShift = 0.86 + 0.28 * ((idx % 5) / 4.0);
+        return { d, fShift, w: wDir };
+      });
+      const wSum = wt.reduce((a, b) => a + b.w, 0) || 1.0;
+      const sig = 0.25 * Math.max(0.3, hs);
+      return wt.map((o, idx) => {
+        const omK = om0 * o.fShift;
+        const kMag = (omK * omK) / 9.80665;
+        const th = o.d * Math.PI / 180.0;
+        return {
+          kx: +(kMag * Math.cos(th)).toFixed(4),
+          ky: +(kMag * Math.sin(th)).toFixed(4),
+          omega: +omK.toFixed(4),
+          amp_m: +(sig * Math.sqrt(2.0 * o.w / wSum)).toFixed(4),
+          phase_rad: +(((idx * 1.93 + 0.4) % (2.0 * Math.PI))).toFixed(3),
+        };
+      });
+    };
+    const crossFrac = spreadMode === "unidirectional" ? 0.0 : (spreadMode === "narrow_swell" ? 0.22 : (spreadMode === "broad_windsea" ? 0.45 : (spreadMode === "bimodal_crossed" ? 0.52 : 0.34)));
 
     const out = {
       site: { region: siteObj.region, matched_lat: siteObj.lat, matched_lon: siteObj.lon, depth_m: siteObj.depth_m, J_mean_kW_m: siteObj.J_mean_kW_m, hs_mean_m: siteObj.hs_mean_m, te_mean_s: siteObj.te_mean_s, hs50_m: siteObj.hs50_m, dist_port_km: siteObj.dist_port_km || 45 },
@@ -1513,14 +1614,19 @@
         wave_motion: {
           hs_m: siteObj.hs_mean_m,
           tp_s: tpS,
+          sea_state_mode: spreadMode,
           heave_amp_m: +(wv[0] * moorHeaveMult).toFixed(3),
           surge_amp_m: +(wv[1] * moorSurgeMult).toFixed(3),
+          sway_amp_m: +(wv[1] * moorSurgeMult * crossFrac).toFixed(3),
+          roll_amp_deg: +(wv[2] * (0.5 + 0.5 * moorSurgeMult) * crossFrac * 1.1).toFixed(2),
           pitch_amp_deg: +(wv[2] * (0.5 + 0.5 * moorSurgeMult)).toFixed(2),
-          pto_amp: +(wv[3] * Math.sqrt(moorPowFactor)).toFixed(3),
+          yaw_amp_deg: +(1.4 * crossFrac).toFixed(2),
+          pto_amp: +(wv[3] * Math.sqrt(moorPowFactor * spreadPowFactor)).toFixed(3),
           heave_phase_rad: wv[4],
           surge_phase_rad: wv[5],
           pitch_phase_rad: wv[6],
           pto_phase_rad: wv[7],
+          directional_components: buildJsDirComps(siteObj.hs_mean_m, tpS, spreadMode),
         },
       },
     };
@@ -1779,6 +1885,7 @@
         max_draft_m: $("inMaxDraft").value ? parseFloat($("inMaxDraft").value) : null,
         max_anchor_radius_m: $("inMaxAncR").value ? parseFloat($("inMaxAncR").value) : null,
         control_mode: $("custControlMode").value || "passive",
+        sea_state_mode: ($("inWaveSpread") && $("inWaveSpread").value) || "moderate_spread",
         region_preset: $("inRegionPreset").value || "",
         load_profile_type: $("inLoadProfile").value || "baseload",
       });
@@ -1797,6 +1904,7 @@
       sizing_mode: $("inSizingMode").value || "fixed_units",
       diesel_usd_per_l: parseFloat($("inDiesel").value), include_3d_scene: true,
       control_mode: $("custControlMode").value || "passive",
+      sea_state_mode: ($("inWaveSpread") && $("inWaveSpread").value) || "moderate_spread",
       region_preset: $("inRegionPreset").value || null,
       microgrid_params: { load_profile_type: $("inLoadProfile").value || "baseload" },
       constraints: {
@@ -1836,6 +1944,7 @@
         max_draft_m: $("inMaxDraft").value ? parseFloat($("inMaxDraft").value) : null,
         max_anchor_radius_m: $("inMaxAncR").value ? parseFloat($("inMaxAncR").value) : null,
         control_mode: $("custControlMode").value || "passive",
+        sea_state_mode: ($("inWaveSpread") && $("inWaveSpread").value) || "moderate_spread",
         region_preset: $("inRegionPreset").value || "",
         load_profile_type: $("inLoadProfile").value || "baseload",
       });
@@ -1859,6 +1968,7 @@
       units: parseInt($("inUnits").value, 10), offgrid_local_use: $("inOffgrid").value === "1",
       sizing_mode: $("inSizingMode").value || "fixed_units",
       control_mode: $("custControlMode").value || "passive",
+      sea_state_mode: ($("inWaveSpread") && $("inWaveSpread").value) || "moderate_spread",
       region_preset: $("inRegionPreset").value || null,
       microgrid_params: { load_profile_type: $("inLoadProfile").value || "baseload" },
       diesel_usd_per_l: parseFloat($("inDiesel").value), include_3d_scene: true,
@@ -1917,6 +2027,7 @@
     $("custDcirc").oninput = () => { $("lblDcirc").textContent=`${$("custDcirc").value} m`; };
     $("custM2").oninput = () => { $("lblM2").textContent = `${Math.round(parseFloat($("custM2").value)*100)}%`; };
     $("inSizingMode").onchange = () => { if (activeAssessment && activeAssessment.is_custom) runCustomize(); else runRecommend(); };
+    if ($("inWaveSpread")) $("inWaveSpread").onchange = () => { if (activeAssessment && activeAssessment.is_custom) runCustomize(); else runRecommend(); };
     $("btnRecommend").onclick = runRecommend;
     $("btnApplyCustom").onclick = runCustomize;
     $("btnResetBaseline").onclick = () => { if (baselineAssessment) { syncRightControlsFromAssessment(baselineAssessment); renderAssessment(baselineAssessment); setStatus("Reset to Site-Optimal"); } };
