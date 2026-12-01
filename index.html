@@ -265,7 +265,8 @@
           </label>
           <label class="fld">Ocean Wave Spreading Regime
             <select id="inWaveSpread">
-              <option value="moderate_spread" selected>Realistic Multi-Dir Sea (s=4, +-35 deg)</option>
+              <option value="site_auto" selected>Site-Auto (Real ERA5 Swell/Wind Climate)</option>
+              <option value="moderate_spread">Realistic Multi-Dir Sea (s=4, +-35 deg)</option>
               <option value="narrow_swell">Narrow Long-Period Swell (s=15)</option>
               <option value="broad_windsea">Broad Local Wind-Sea (s=1.5)</option>
               <option value="bimodal_crossed">Bimodal Crossed Swell + Wind-Sea</option>
@@ -1348,7 +1349,11 @@
     const scalePow = Math.pow(lam, 2.2);
     const ctrlMode = overrides.control_mode || "passive";
     const ctrlGain = ctrlMode === "phase_latching" ? 1.16 : (ctrlMode === "causal_pi_velocity" ? 1.22 : (ctrlMode === "declutching" ? 1.09 : 1.0));
-    const spreadMode = overrides.sea_state_mode || ($("inWaveSpread") && $("inWaveSpread").value) || "moderate_spread";
+    let spreadMode = overrides.sea_state_mode || ($("inWaveSpread") && $("inWaveSpread").value) || "site_auto";
+    if (spreadMode === "site_auto") {
+      const waveAge = siteObj.te_mean_s / Math.sqrt(Math.max(0.5, siteObj.hs_mean_m));
+      spreadMode = siteObj.site_sea_state_mode || (waveAge >= 6.4 ? "narrow_swell" : (siteObj.te_mean_s < 7.5 ? "broad_windsea" : "moderate_spread"));
+    }
     const isHeaveArch = baseRec.arch === "arch_a_heave";
     const spreadPowFactor = spreadMode === "unidirectional" ? 1.00 : (
       isHeaveArch
