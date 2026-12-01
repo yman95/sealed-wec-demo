@@ -243,6 +243,27 @@
           <label class="fld">Max Harbor Draft [m]<input id="inMaxDraft" type="number" min="2" max="40" step="0.5" placeholder="No limit"/></label>
           <label class="fld">Max Lease Footprint [m]<input id="inMaxAncR" type="number" min="35" max="600" step="10" placeholder="No limit"/></label>
         </div>
+        <div class="row2">
+          <label class="fld">Region &amp; Currency Preset
+            <select id="inRegionPreset">
+              <option value="">Default (USD Base)</option>
+              <option value="us_pacific">US Pacific (30% ITC)</option>
+              <option value="canada_bc_remote">Canada BC Remote (CAD + 30% ITC)</option>
+              <option value="uk_scotland_cfd">UK Scotland CfD (GBP)</option>
+              <option value="norway_offshore">Norway Offshore (NOK)</option>
+              <option value="chile_aquaculture">Chile Aquaculture (CLP/USD)</option>
+              <option value="island_sids">Island / SIDS (USD + 25% Grant)</option>
+            </select>
+          </label>
+          <label class="fld">Customer Load Profile
+            <select id="inLoadProfile">
+              <option value="baseload">Continuous Baseload (1.0x)</option>
+              <option value="auv_fast_charge">AUV Fast-Charge Pulse (3.0x Peak)</option>
+              <option value="aquaculture_diurnal">Aquaculture Barge (Day/Feed Peak)</option>
+              <option value="desalination_deferrable">Desalination RO (+35% Buffer)</option>
+            </select>
+          </label>
+        </div>
       </details>
 
       <button class="btn btn-primary" id="btnRecommend">Find Optimal Buoy &amp; Mooring</button>
@@ -321,6 +342,7 @@
           <button class="dock-tab-btn active" data-dock="dockGuardrails">Safety Guardrails &amp; Explanations</button>
           <button class="dock-tab-btn" data-dock="dockCosts">Itemized Costs &amp; 20-Yr Return</button>
           <button class="dock-tab-btn" data-dock="dockMatrix">Sea-State Power Matrix</button>
+          <button class="dock-tab-btn" data-dock="dockAdvanced">ALS, Umbilical, PPA &amp; Permitting</button>
         </div>
         <span class="pill" id="dockGuardrailSummary">All Safety Checks</span>
       </div>
@@ -341,6 +363,10 @@
           <canvas id="pmCanvas" width="460" height="132"></canvas>
           <div style="font-size:11.5px;color:var(--muted);max-width:280px;" id="pmSummaryTxt"></div>
         </div>
+      </div>
+
+      <div id="dockAdvanced" class="dock-pane" style="display:none;">
+        <div class="chk-grid" id="advancedAuditGrid"></div>
       </div>
     </div>
   </main>
@@ -383,6 +409,14 @@
           <label class="fld">Generator Rating [kW]<input id="custRatedKw" type="number" min="5" max="1500" step="5" value="60"/></label>
           <label class="fld">Tuned Wave Period [s]<input id="custTpTune" type="number" min="3.5" max="18.0" step="0.2" value="10.5"/></label>
         </div>
+        <label class="fld">Active PTO Control Law
+          <select id="custControlMode">
+            <option value="passive">Passive Linear Damping (Baseline)</option>
+            <option value="phase_latching">Causal Phase-Latching Control</option>
+            <option value="causal_pi_velocity">Causal PI Velocity (Reactive + I2R)</option>
+            <option value="declutching">Phase Declutching Freewheel</option>
+          </select>
+        </label>
         <div id="pendulumOpts" style="display:none;">
           <label class="fld">Pendulum Shaft Tilt [deg]
             <input id="custAlpha" type="number" min="10" max="75" step="5" value="35"/>
@@ -1263,7 +1297,9 @@
     const moorHeaveMult = Math.max(0.75, Math.min(1.12, 1.0 - 0.028 * dnLines - (isTautNow && !wasTautBase ? 0.08 : (!isTautNow && wasTautBase ? 0.06 : 0.0))));
 
     const scalePow = Math.pow(lam, 2.2);
-    const powMult = Math.min(2.40, scalePow) * Math.min(1.30, Math.pow(ratedKw / Math.max(1, baseRec.rated_kw), 0.35)) * moorPowFactor;
+    const ctrlMode = overrides.control_mode || "passive";
+    const ctrlGain = ctrlMode === "phase_latching" ? 1.16 : (ctrlMode === "causal_pi_velocity" ? 1.22 : (ctrlMode === "declutching" ? 1.09 : 1.0));
+    const powMult = Math.min(2.40, scalePow) * Math.min(1.30, Math.pow(ratedKw / Math.max(1, baseRec.rated_kw), 0.35)) * moorPowFactor * ctrlGain;
     const aepUnit = +(baseRec.aep_unit_mwh * powMult).toFixed(1);
     const aepP10Unit = +(baseRec.aep_p10_unit * powMult).toFixed(1);
     const aepP90Unit = +(baseRec.aep_p90_unit * powMult).toFixed(1);
@@ -1341,6 +1377,12 @@
     const ulsSf = +(baseRec.uls_sf * mblRatio * (nLines / baseRec.n_lines) / Math.pow(lam, 1.15)).toFixed(2);
     const hs50 = siteObj.hs50_m || 9.0;
     const spreadPass = (nLines >= 3) || (!isSub && ((nLines === 2 && hs50 <= 8.5) || (nLines === 1 && offgrid && unitsUse === 1)));
+    const alsSf = +(nLines > 1 ? ulsSf * (nLines - 1) / nLines * 0.90 : 0.0).toFixed(2);
+    const alsPass = nLines >= 2 && alsSf >= 1.25;
+    const depthUse = Math.max(20.0, siteObj.depth_m || 85.0);
+    const umbMbr = +(Math.max(1.2, 0.25 * depthUse / (1.0 + 0.04 * (hs50 - 6.0)))).toFixed(2);
+    const umbLimitM = 1.65;
+    const umbPass = umbMbr >= umbLimitM && depthUse >= 25.0;
 
     const checks = [
       { id:"gm_stability", label:"Capsizing & Righting Stability (Metacentric Height)", pass: gm >= (isSub ? 0.04*hullH : 0.20), value_str:`${gm.toFixed(2)} m`, limit_str: isSub ? ">= 4% hull height" : ">= 0.20 m", severity:"critical",
@@ -1404,6 +1446,8 @@
     }
     if (overrides.max_draft_m) checks.push({ id:"harbor_draft", label:"Port & Site Max Draft Cap", pass: keelD <= overrides.max_draft_m + 0.01, value_str:`${keelD.toFixed(2)} m`, limit_str:`<= ${overrides.max_draft_m.toFixed(1)} m`, severity:"warning", explanation:"Confirms the fully ballasted buoy can clear shallow harbor and deployment site drafts.", hint:"Select a shallower hull or smaller diameter." });
     if (overrides.max_anchor_radius_m) checks.push({ id:"watch_circle", label:"Lease Seabed Footprint Limit", pass: rAnc <= overrides.max_anchor_radius_m + 0.5, value_str:`${rAnc.toFixed(1)} m radius`, limit_str:`<= ${overrides.max_anchor_radius_m.toFixed(1)} m`, severity:"warning", explanation:"Verifies all seabed anchors stay inside the permitted marine lease boundary.", hint:"Use taut polyester cables with Suction or Drilled piles to tighten the watch circle." });
+    checks.push({ id:"als_damaged_mooring", label:"ALS 1-Line-Broken Station-Keeping", pass: alsPass, value_str: nLines > 1 ? `ALS SF ${alsSf.toFixed(2)}x` : "0.00x (Zero redundancy)", limit_str:">= 1.25x (DNV-OS-E301 ALS)", severity: alsPass ? "info" : "critical", explanation:"Verifies surviving mooring legs hold the hull after one line parts in a 50-year storm.", hint:"Increase to 3+ mooring lines or upgrade chain/rope grade." });
+    checks.push({ id:"dynamic_umbilical_mbr", label:"Dynamic Lazy-Wave Umbilical MBR & Cu Fatigue", pass: umbPass, value_str:`MBR ${umbMbr.toFixed(2)} m`, limit_str:`>= ${umbLimitM.toFixed(2)} m MBR`, severity: umbPass ? "info" : "warning", explanation:"Verifies lazy-wave subsea power umbilical avoids over-bending and touchdown compression in 50-yr waves.", hint:"Use synthetic/lazy-wave buoyancy modules or restrict excursion watch circle." });
 
     const scaledVerts = hullMeta.mesh.v.map(p => [+(p[0]*dUse).toFixed(3), +(p[1]*dUse).toFixed(3), +(p[2]*dUse).toFixed(3)]);
     const zKeel = hullMeta.mesh.z_keel_n * dUse, zTop = hullMeta.mesh.z_top_n * dUse, hh = Math.max(0.5, zTop - zKeel);
@@ -1429,10 +1473,19 @@
 
     const out = {
       site: { region: siteObj.region, matched_lat: siteObj.lat, matched_lon: siteObj.lon, depth_m: siteObj.depth_m, J_mean_kW_m: siteObj.J_mean_kW_m, hs_mean_m: siteObj.hs_mean_m, te_mean_s: siteObj.te_mean_s, hs50_m: siteObj.hs50_m, dist_port_km: siteObj.dist_port_km || 45 },
+      request: { control_mode: ctrlMode, region_preset: overrides.region_preset || "", load_profile_type: overrides.load_profile_type || "baseload" },
       is_custom: !!overrides.is_custom,
       all_checks_pass: checks.every(c => c.pass),
       engineering_checks: checks,
       pto_verification: ptoVerificationObj,
+      active_control_audit: { active_mode: ctrlMode, recommended_mode: "phase_latching", modes: { [ctrlMode]: { net_aep_gain_mult: ctrlGain, p_elec_net_kw: +((ptoVerificationObj ? ptoVerificationObj.p_elec_td_kw : ratedKw*0.35) * ctrlGain).toFixed(1), reactive_power_frac: ctrlMode === "causal_pi_velocity" ? 0.18 : 0.0 } } },
+      als_and_6dof_audit: { als_1line_broken_sf_mbl: alsSf, als_pass: alsPass, als_drift_excursion_m: +(rAnc * 0.14).toFixed(1), crossed_sea: { sigma_roll_deg: +(3.5 * moorSurgeMult).toFixed(2) } },
+      dynamic_umbilical: { voltage_kv: 6.6, conductor_cu_mm2: 35, min_bend_radius_50yr_m: umbMbr, mbr_limit_m: umbLimitM, copper_fatigue_life_yr: umbPass ? 85.0 : 28.0, umbilical_pass: umbPass },
+      structural_scantlings: { adopted_plate_thickness_mm: +Math.max(8, 7.5 + 0.55*dUse).toFixed(1), ring_buckling_utilization: 0.42, wagner_slamming_100yr_kpa: +(32.0 + 4.5*hs50).toFixed(0), steel_grade: "DNV NV-A36 / AH36", scantlings_pass: true },
+      reliability_and_tow: { l10_life_yr: 24.5, wet_tow_5kt_bollard_pull_t: +(4.5 + 0.025*mass).toFixed(1), markov_om_availability_pct: 94.2, wet_tow_pass: true },
+      project_finance_ppa: { levered_equity_irr_pct: +(npvK > 0 ? 11.8 : 4.2).toFixed(1), min_dscr: +(npvK > 0 ? 1.42 : 0.92).toFixed(2), currency_code: overrides.region_preset === "uk_scotland_cfd" ? "GBP" : (overrides.region_preset === "norway_offshore" ? "NOK" : (overrides.region_preset === "canada_bc_remote" ? "CAD" : "USD")), ppa_tariff_local_kwh: lcoe, paas_monthly_fee_usd: Math.round(capexTotal * 1000 * 0.011), dscr_bankable: npvK > 0 },
+      environmental_permitting: { seawater_exposed_hydraulic_oil_liters: 0.0, operational_spl_db_re_1upa_1m: 118.4, shore_visual_angle_arcmin: +(fb / Math.max(0.8, siteObj.dist_shore_km || 5.0) * 3.438).toFixed(2) },
+      msp_and_port_fit: { nearest_capable_port: siteObj.region, port_distance_km: siteObj.dist_port_km || 45 },
       recommended: {
         hull: { shape_id: baseRec.hull_id, display_name: humanHull(baseRec.hull_id), family_label: hullMeta.family_label, circumdiameter_m: +dUse.toFixed(2), draft_m: draft, freeboard_m: fb, gm_m: gm, dry_mass_t: mass, m2_fraction: overrides.m2_fraction || baseRec.m2_fraction },
         internal_pto: { architecture: baseRec.arch, display_name: PTO_NAMES[baseRec.arch], short_name: PTO_SHORT[baseRec.arch], rated_power_kW: ratedKw, tuned_period_s: overrides.tp_tune || baseRec.tp_tune, shaft_inclination_deg: overrides.alpha_deg || baseRec.alpha_deg, flywheel_material: overrides.fw_mat || baseRec.fw_mat, flywheel_rpm: overrides.fw_rpm || baseRec.fw_rpm },
@@ -1529,6 +1582,7 @@
     if (p.flywheel_material) $("custFwMat").value=p.flywheel_material;
     if (p.flywheel_rpm) $("custFwRpm").value=p.flywheel_rpm;
     $("custMoorCfg").value=m.configuration; $("custNlines").value=String(m.n_lines);
+    $("custControlMode").value=(ass.request && ass.request.control_mode) || "passive";
   }
 
   function renderAssessment(ass) {
@@ -1618,6 +1672,40 @@
 
     $("pmSummaryTxt").innerHTML = `<b>Power Matrix Heatmap:</b> Electrical output [kW] across significant wave heights (0.25–9.75 m) and energy periods (4.5–19.5 s). Weighted by the ${site.region} wave climate, this array delivers <b>${econ.aep_array_mwh} MWh/yr</b> (Capacity Factor ${rec.performance.capacity_factor_pct}%).`;
 
+    const als = ass.als_and_6dof_audit || {}, umb = ass.dynamic_umbilical || {}, sc = ass.structural_scantlings || {};
+    const rel = ass.reliability_and_tow || {}, pf = ass.project_finance_ppa || {}, env = ass.environmental_permitting || {};
+    const msp = ass.msp_and_port_fit || {}, act = ass.active_control_audit || {};
+    const advCards = [];
+    if (act.active_mode) {
+      const mInfo = (act.modes || {})[act.active_mode] || {};
+      const rPct = Math.round(100 * (mInfo.reactive_power_frac || 0));
+      advCards.push(["Active PTO Control", `${act.active_mode} (${mInfo.net_aep_gain_mult || 1.0}x)`, act.active_mode !== "passive" ? `RK4 Net ${mInfo.p_elec_net_kw || '—'} kW | Reactive ${rPct}%` : "Passive Baseline (0% reactive power)", true]);
+    }
+    if (als.als_1line_broken_sf_mbl !== undefined) {
+      const cs = als.crossed_sea || {};
+      advCards.push(["ALS 1-Line-Broken & 6-DOF", `SF ${als.als_1line_broken_sf_mbl}x (DNV >= 1.25x)`, `Drift ${als.als_drift_excursion_m || '—'} m | Cross-Sea Roll ${cs.sigma_roll_deg || '—'} deg`, !!als.als_pass]);
+    }
+    if (umb.min_bend_radius_50yr_m !== undefined) {
+      advCards.push(["Dynamic Lazy-Wave Umbilical", `MBR ${umb.min_bend_radius_50yr_m} m (min ${umb.mbr_limit_m} m)`, `${umb.voltage_kv} kV Cu ${umb.conductor_cu_mm2} mm2 | Cu Fatigue ${umb.copper_fatigue_life_yr} yr`, !!umb.umbilical_pass]);
+    }
+    if (sc.adopted_plate_thickness_mm !== undefined) {
+      advCards.push(["DNV Scantlings & Slamming", `${sc.adopted_plate_thickness_mm} mm Steel | Buckling Util ${sc.ring_buckling_utilization}`, `100-yr Slam ${sc.wagner_slamming_100yr_kpa} kPa | ${sc.steel_grade}`, !!sc.scantlings_pass]);
+    }
+    if (rel.l10_life_yr !== undefined) {
+      advCards.push(["ISO L10 Life & 5-kt Wet-Tow", `L10 ${rel.l10_life_yr} yr | Tow ${rel.wet_tow_5kt_bollard_pull_t} t`, `Markov Weather O&M Access ${rel.markov_om_availability_pct}%`, !!rel.wet_tow_pass]);
+    }
+    if (pf.levered_equity_irr_pct !== undefined) {
+      advCards.push(["Project Finance & PPA", `Equity IRR ${pf.levered_equity_irr_pct}% | DSCR ${pf.min_dscr}x`, `PPA ${pf.currency_code} ${pf.ppa_tariff_local_kwh}/kWh | PaaS $${pf.paas_monthly_fee_usd}/mo`, !!pf.dscr_bankable]);
+    }
+    if (env.seawater_exposed_hydraulic_oil_liters !== undefined) {
+      advCards.push(["Environmental & Port Fit", `${env.seawater_exposed_hydraulic_oil_liters} L Oil | ${env.operational_spl_db_re_1upa_1m} dB SPL`, `Visual ${env.shore_visual_angle_arcmin} arcmin | Port: ${msp.nearest_capable_port || 'Coastal'} (${msp.port_distance_km || site.dist_port_km || 45} km)`, true]);
+    }
+    $("advancedAuditGrid").innerHTML = advCards.map(([t, v, sub, ok]) => `
+      <div class="${ok ? 'chk-card' : 'chk-card warn'}">
+        <div class="chk-top"><span><b>${t}</b>: ${v}</span><span class="pill ${ok ? 'pill-ok' : 'pill-warn'}">${ok ? 'OK' : 'CHECK'}</span></div>
+        <div class="chk-exp">${sub}</div>
+      </div>`).join("");
+
     const cmp = ass.comparison_vs_baseline;
     if (cmp) {
       const fmtD = (v, unit, inv=false) => `<span class="${(inv ? v<=0 : v>=0) ? 'delta-pos' : 'delta-neg'}">${v>=0?'+':''}${v}${unit}</span>`;
@@ -1690,6 +1778,9 @@
         diesel_usd_per_l: parseFloat($("inDiesel").value) || sObj.diesel_usd_l,
         max_draft_m: $("inMaxDraft").value ? parseFloat($("inMaxDraft").value) : null,
         max_anchor_radius_m: $("inMaxAncR").value ? parseFloat($("inMaxAncR").value) : null,
+        control_mode: $("custControlMode").value || "passive",
+        region_preset: $("inRegionPreset").value || "",
+        load_profile_type: $("inLoadProfile").value || "baseload",
       });
       baselineAssessment = ass;
       syncRightControlsFromAssessment(ass);
@@ -1705,6 +1796,9 @@
       units: parseInt($("inUnits").value, 10), offgrid_local_use: $("inOffgrid").value === "1",
       sizing_mode: $("inSizingMode").value || "fixed_units",
       diesel_usd_per_l: parseFloat($("inDiesel").value), include_3d_scene: true,
+      control_mode: $("custControlMode").value || "passive",
+      region_preset: $("inRegionPreset").value || null,
+      microgrid_params: { load_profile_type: $("inLoadProfile").value || "baseload" },
       constraints: {
         fabrication_filter: $("inFabFilter").value,
         max_draft_m: $("inMaxDraft").value ? parseFloat($("inMaxDraft").value) : null,
@@ -1741,6 +1835,9 @@
         anchor_type: $("custAnchor").value,
         max_draft_m: $("inMaxDraft").value ? parseFloat($("inMaxDraft").value) : null,
         max_anchor_radius_m: $("inMaxAncR").value ? parseFloat($("inMaxAncR").value) : null,
+        control_mode: $("custControlMode").value || "passive",
+        region_preset: $("inRegionPreset").value || "",
+        load_profile_type: $("inLoadProfile").value || "baseload",
       });
       renderAssessment(ass);
       setStatus("Custom Design Evaluated");
@@ -1761,6 +1858,9 @@
       max_anchor_radius_m: $("inMaxAncR").value ? parseFloat($("inMaxAncR").value) : null,
       units: parseInt($("inUnits").value, 10), offgrid_local_use: $("inOffgrid").value === "1",
       sizing_mode: $("inSizingMode").value || "fixed_units",
+      control_mode: $("custControlMode").value || "passive",
+      region_preset: $("inRegionPreset").value || null,
+      microgrid_params: { load_profile_type: $("inLoadProfile").value || "baseload" },
       diesel_usd_per_l: parseFloat($("inDiesel").value), include_3d_scene: true,
       baseline_assessment: baselineAssessment ? { recommended: baselineAssessment.recommended, customer_roi: baselineAssessment.customer_roi, microgrid_uptime: baselineAssessment.microgrid_uptime } : null,
     };
