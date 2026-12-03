@@ -138,22 +138,59 @@
   .delta-neg { color: #f87171; font-weight: 600; }
   .cost-grid { display: grid; grid-template-columns: 1.2fr 1fr; gap: 12px; align-items: start; }
   .cost-bar-row { display: flex; align-items: center; gap: 8px; font-size: 11.5px; margin-bottom: 5px; }
-  .cost-bar-track { flex: 1; height: 8px; background: #0b1322; border-radius: 99px; overflow: hidden; border: 1px solid var(--border); }
+  .cost-lbl { width: 205px; flex: 0 0 auto; color: var(--muted); }
+  .cost-val { width: 78px; flex: 0 0 auto; text-align: right; font-weight: 600; }
+  .cost-bar-track { flex: 1; min-width: 48px; height: 8px; background: #0b1322; border-radius: 99px; overflow: hidden; border: 1px solid var(--border); }
   .cost-bar-fill { height: 100%; background: linear-gradient(90deg, #38bdf8, #2563eb); border-radius: 99px; }
   #pmCanvas { width: 100%; max-width: 520px; height: 132px; border: 1px solid var(--border); border-radius: 6px; background: #07101f; display: block; }
   .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: var(--ok); margin-right: 4px; }
   .modal-bg {
     position: fixed; inset: 0; background: rgba(2, 6, 23, 0.80); display: none;
-    align-items: center; justify-content: center; z-index: 60; padding: 16px;
+    align-items: center; justify-content: center; z-index: 60; padding: 12px;
   }
   .modal-card {
     background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-    max-width: 620px; width: 100%; max-height: 86vh; overflow-y: auto; padding: 20px; box-shadow: 0 20px 50px rgba(0,0,0,0.7);
+    max-width: 680px; width: 100%; max-height: 88vh; overflow-y: auto; padding: 20px; box-shadow: 0 20px 50px rgba(0,0,0,0.7);
   }
   .modal-card h3 { margin: 0 0 8px; font-size: 16px; color: var(--accent); }
-  .modal-card h4 { margin: 12px 0 4px; font-size: 13px; color: #f8fafc; }
+  .modal-card h4 { margin: 13px 0 5px; font-size: 13px; color: #f8fafc; }
   .modal-card p, .modal-card li { margin: 0 0 8px; color: #cbd5e1; font-size: 12.5px; line-height: 1.5; }
   .formula-box { background: #0b1322; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; color: #bae6fd; margin: 6px 0 10px; }
+  .eq-card {
+    background: #0a1220; border: 1px solid var(--border); border-left: 3px solid var(--accent);
+    border-radius: 7px; padding: 10px 14px; margin: 7px 0 11px; overflow-x: auto;
+  }
+  .eq-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: min-content; }
+  .eq-math { flex: 1 1 auto; color: #e0f2fe; font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", "Times New Roman", Georgia, serif; font-size: 15px; line-height: 1.45; }
+  .eq-math math { font-family: inherit; font-size: 15.5px; color: #f0f9ff; }
+  .eq-num { flex: 0 0 auto; font-family: "Cambria Math", "Times New Roman", serif; font-size: 12.5px; color: var(--muted); }
+  .eq-live { margin-top: 6px; padding-top: 6px; border-top: 1px dashed rgba(148,163,184,0.25); font-size: 11.5px; color: #93c5fd; font-family: ui-monospace, Consolas, monospace; }
+  .mob-panel-bar { display: none; gap: 8px; padding: 8px 10px; background: var(--panel); border-bottom: 1px solid var(--border); }
+  .mob-toggle-btn {
+    flex: 1; background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 7px; padding: 7px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .mob-toggle-btn.open { border-color: var(--accent); background: rgba(37,99,235,0.22); color: #fff; }
+  @media (max-width: 1120px) {
+    header { height: auto; padding: 8px 12px; flex-wrap: wrap; gap: 8px; }
+    .mob-panel-bar { display: flex; }
+    .workspace { display: flex; flex-direction: column; height: auto; min-height: 0; }
+    .center-col { order: -1; }
+    .sidebar.mob-collapsed { display: none; }
+    .sidebar { border-right: none; border-left: none; border-bottom: 1px solid var(--border); max-height: 62vh; }
+    .viewport-wrap { min-height: 330px; height: 48vh; }
+    .bottom-dock { max-height: none; padding: 10px 12px; }
+    .cost-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 640px) {
+    .viewport-wrap { min-height: 290px; height: 44vh; }
+    .hud-btn { padding: 4px 8px; font-size: 10.5px; }
+    .hud-specs { font-size: 10.5px; gap: 6px; padding: 5px 8px; }
+    .dock-tab-btns { flex-wrap: wrap; }
+    .cost-lbl { width: 46%; min-width: 105px; font-size: 11px; }
+    .cost-val { width: 68px; font-size: 11px; }
+    .modal-card { padding: 14px; }
+  }
 </style>
 </head>
 <body>
@@ -170,9 +207,14 @@
   </div>
 </header>
 
+<div class="mob-panel-bar">
+  <button class="mob-toggle-btn" id="btnMobLeft" type="button">Site &amp; Project Controls</button>
+  <button class="mob-toggle-btn" id="btnMobRight" type="button">Customize Buoy &amp; PTO</button>
+</div>
+
 <div class="workspace">
   <!-- LEFT SIDEBAR -->
-  <aside class="sidebar">
+  <aside class="sidebar mob-collapsed" id="leftSidebar">
     <div class="sec">
       <div class="sec-title">Step 1 · Ocean Site &amp; Project</div>
       <canvas id="mapCanvas" width="274" height="150" title="Click North American coast to select nearest showcase site"></canvas>
@@ -382,7 +424,7 @@
   </main>
 
   <!-- RIGHT SIDEBAR -->
-  <aside class="sidebar right">
+  <aside class="sidebar right mob-collapsed" id="rightSidebar">
     <div class="sec">
       <div class="sec-title">Step 2 · Customize Buoy, PTO &amp; Mooring</div>
       <div class="tabs">
@@ -658,6 +700,29 @@
   function mat4RotateX(a) { const m=mat4Identity(), c=Math.cos(a), s=Math.sin(a); m[5]=c; m[6]=s; m[9]=-s; m[10]=c; return m; }
   function mat4RotateY(a) { const m=mat4Identity(), c=Math.cos(a), s=Math.sin(a); m[0]=c; m[2]=-s; m[8]=s; m[10]=c; return m; }
   function mat4RotateZ(a) { const m=mat4Identity(), c=Math.cos(a), s=Math.sin(a); m[0]=c; m[1]=s; m[4]=-s; m[5]=c; return m; }
+  function mat4InvertRigid(m) {
+    const out = new Float32Array(16);
+    out[0]=m[0]; out[1]=m[4]; out[2]=m[8];  out[3]=0;
+    out[4]=m[1]; out[5]=m[5]; out[6]=m[9];  out[7]=0;
+    out[8]=m[2]; out[9]=m[6]; out[10]=m[10]; out[11]=0;
+    const tx=m[12], ty=m[13], tz=m[14];
+    out[12]=-(out[0]*tx + out[4]*ty + out[8]*tz);
+    out[13]=-(out[1]*tx + out[5]*ty + out[9]*tz);
+    out[14]=-(out[2]*tx + out[6]*ty + out[10]*tz);
+    out[15]=1;
+    return out;
+  }
+  function fmtUsdK(valK, decK=1, decM=2) {
+    const v = Number(valK) || 0, av = Math.abs(v), s = v < 0 ? "-" : "";
+    if (av >= 1e6) return `${s}$${(av / 1e6).toFixed(decM)}B`;
+    if (av >= 1000) return `${s}$${(av / 1000).toFixed(decM)}M`;
+    return `${s}$${av.toFixed(decK)}k`;
+  }
+  function fmtSignedUsdK(valK) {
+    const v = Number(valK) || 0;
+    return (v >= 0 ? "+" : "-") + fmtUsdK(Math.abs(v), 1, 2);
+  }
+  function fmtUsd(valUsd) { return fmtUsdK((Number(valUsd) || 0) / 1000.0, 1, 2); }
 
   function createMeshObj(posArr, normArr, colArr) {
     const pos=new Float32Array(posArr), norm=new Float32Array(normArr), col=new Float32Array(colArr);
@@ -822,17 +887,38 @@
       precision highp float;
       attribute vec3 aPos; attribute vec3 aNorm; attribute vec3 aColor;
       uniform mat4 uMVP; uniform mat4 uModel;
-      varying vec3 vNorm; varying vec3 vColor;
-      void main() { gl_Position = uMVP * vec4(aPos, 1.0); vNorm = normalize(mat3(uModel) * aNorm); vColor = aColor; }`;
+      varying vec3 vNorm; varying vec3 vColor; varying vec3 vWorldPos;
+      void main() {
+        vec4 wp = uModel * vec4(aPos, 1.0);
+        gl_Position = uMVP * vec4(aPos, 1.0);
+        vNorm = normalize(mat3(uModel) * aNorm);
+        vColor = aColor;
+        vWorldPos = wp.xyz;
+      }`;
     const fsSrc = `
       #ifdef GL_FRAGMENT_PRECISION_HIGH
       precision highp float;
       #else
       precision mediump float;
       #endif
-      varying vec3 vNorm; varying vec3 vColor;
+      varying vec3 vNorm; varying vec3 vColor; varying vec3 vWorldPos;
       uniform vec3 uLightDir; uniform float uAlpha;
+      uniform float uClipHull; uniform mat4 uHullInvModel;
+      uniform vec3 uHullBounds; uniform vec2 uHullCenterXZ;
+      uniform sampler2D uHullProfileTex;
       void main() {
+        if (uClipHull > 0.5) {
+          vec3 lp = (uHullInvModel * vec4(vWorldPos, 1.0)).xyz;
+          float yn = (lp.y - uHullBounds.x) / max(0.01, uHullBounds.y - uHullBounds.x);
+          if (yn >= -0.02 && yn <= 1.02) {
+            vec2 d = lp.xz - uHullCenterXZ;
+            float r = length(d);
+            float u = fract((atan(d.y, d.x + 1e-6) + 3.14159265) / 6.2831853);
+            float v = clamp(yn, 0.0, 1.0);
+            float rWall = texture2D(uHullProfileTex, vec2(u, v)).r * uHullBounds.z;
+            if (r <= rWall * 0.995) discard;
+          }
+        }
         vec3 n = normalize(vNorm);
         float d1 = max(dot(n, uLightDir), 0.0);
         float d2 = abs(dot(n, normalize(vec3(-0.5, 0.4, -0.7)))) * 0.25;
@@ -849,8 +935,69 @@
       aPos: gl.getAttribLocation(prog, "aPos"), aNorm: gl.getAttribLocation(prog, "aNorm"), aColor: gl.getAttribLocation(prog, "aColor"),
       uMVP: gl.getUniformLocation(prog, "uMVP"), uModel: gl.getUniformLocation(prog, "uModel"),
       uLightDir: gl.getUniformLocation(prog, "uLightDir"), uAlpha: gl.getUniformLocation(prog, "uAlpha"),
+      uClipHull: gl.getUniformLocation(prog, "uClipHull"), uHullInvModel: gl.getUniformLocation(prog, "uHullInvModel"),
+      uHullBounds: gl.getUniformLocation(prog, "uHullBounds"), uHullCenterXZ: gl.getUniformLocation(prog, "uHullCenterXZ"),
+      uHullProfileTex: gl.getUniformLocation(prog, "uHullProfileTex"),
     };
+    gl.uniform1f(loc.uClipHull, 0.0);
+    gl.uniform1i(loc.uHullProfileTex, 0);
     gl.enableVertexAttribArray(loc.aPos); gl.enableVertexAttribArray(loc.aNorm); gl.enableVertexAttribArray(loc.aColor);
+  }
+
+  function buildHullProfileTexture(hm) {
+    if (gpuBuffers.hullProfile && gpuBuffers.hullProfile.tex) gl.deleteTexture(gpuBuffers.hullProfile.tex);
+    const vertsGL = hm.vertices.map(toGL), faces = hm.faces;
+    let xMin=1e9, xMax=-1e9, zMin=1e9, zMax=-1e9, yMin=1e9, yMax=-1e9;
+    for (const p of vertsGL) {
+      if (p[0]<xMin) xMin=p[0]; if (p[0]>xMax) xMax=p[0];
+      if (p[2]<zMin) zMin=p[2]; if (p[2]>zMax) zMax=p[2];
+      if (p[1]<yMin) yMin=p[1]; if (p[1]>yMax) yMax=p[1];
+    }
+    const cx = 0.5*(xMin+xMax), cz = 0.5*(zMin+zMax);
+    let rMax = 0.1;
+    for (const p of vertsGL) rMax = Math.max(rMax, Math.hypot(p[0]-cx, p[2]-cz));
+    const NA = 64, NY = 16, data = new Uint8Array(NA * NY * 4), fallback = new Float32Array(NA).fill(hm.r_wl);
+    const cosT = new Float64Array(NA), sinT = new Float64Array(NA);
+    for (let ia=0; ia<NA; ia++) { const th = -Math.PI + ((ia+0.5)/NA)*2*Math.PI; cosT[ia]=Math.cos(th); sinT[ia]=Math.sin(th); }
+    for (let iy=0; iy<NY; iy++) {
+      const ys = yMin + ((iy+0.5)/NY) * Math.max(0.05, yMax - yMin), maxR = new Float32Array(NA);
+      let hits = 0;
+      for (let f=0; f<faces.length; f++) {
+        const tri = faces[f], pts = [vertsGL[tri[0]], vertsGL[tri[1]], vertsGL[tri[2]]], seg = [];
+        for (let e=0; e<3; e++) {
+          const a = pts[e], b = pts[(e+1)%3], da = a[1]-ys, db = b[1]-ys;
+          if ((da >= 0 && db < 0) || (da < 0 && db >= 0)) {
+            const t = da / (da - db);
+            seg.push([a[0] + t*(b[0]-a[0]) - cx, a[2] + t*(b[2]-a[2]) - cz]);
+          }
+        }
+        if (seg.length === 2) {
+          hits++;
+          const ax=seg[0][0], az=seg[0][1], dx=seg[1][0]-ax, dz=seg[1][1]-az;
+          for (let ia=0; ia<NA; ia++) {
+            const rx=cosT[ia], rz=sinT[ia], D = rx*dz - rz*dx;
+            if (Math.abs(D) > 1e-8) {
+              const tSeg = (ax*rz - az*rx) / D, rRay = (ax*dz - az*dx) / D;
+              if (tSeg >= -1e-4 && tSeg <= 1.0001 && rRay > maxR[ia]) maxR[ia] = rRay;
+            }
+          }
+        }
+      }
+      const row = hits > 0 ? maxR : fallback;
+      if (hits > 0) for (let ia=0; ia<NA; ia++) if (row[ia] > 0) fallback[ia] = row[ia];
+      for (let ia=0; ia<NA; ia++) {
+        const idx = (iy*NA + ia)*4, v = Math.max(0, Math.min(255, Math.round((row[ia]/rMax)*255)));
+        data[idx]=v; data[idx+1]=v; data[idx+2]=v; data[idx+3]=255;
+      }
+    }
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, NA, NY, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    return { tex, yMin, yMax, rMax, cx, cz };
   }
 
   function rebuildSceneBuffers() {
@@ -952,6 +1099,7 @@
     gpuBuffers.innerHull = inPos.length ? createMeshObj(inPos, inNorm, inCol) : null;
     gpuBuffers.cutBezel = bezPos.length ? createMeshObj(bezPos, bezNorm, bezCol) : null;
     gpuBuffers.glassHull = glPos.length ? createMeshObj(glPos, glNorm, glCol) : null;
+    gpuBuffers.hullProfile = buildHullProfileTexture(hm);
 
     const pto = scene3d.internal_pto_3d, bd = pto.ballast_disc;
     gpuBuffers.ballast = buildCylinderMesh(bd.radius, bd.height, 28, [0.35, 0.42, 0.52]);
@@ -1227,7 +1375,17 @@
     buildDynamicMooringTubes(hullM, VP);
 
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+    if (gpuBuffers.hullProfile && loc.uClipHull) {
+      const hp = gpuBuffers.hullProfile;
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, hp.tex);
+      gl.uniform1f(loc.uClipHull, 1.0);
+      gl.uniformMatrix4fv(loc.uHullInvModel, false, mat4InvertRigid(hullM));
+      gl.uniform3f(loc.uHullBounds, hp.yMin, hp.yMax, hp.rMax);
+      gl.uniform2f(loc.uHullCenterXZ, hp.cx, hp.cz);
+    }
     drawWaveGrid(tSec, VP, surge);
+    if (loc.uClipHull) gl.uniform1f(loc.uClipHull, 0.0);
     if (cutawayOn && gpuBuffers.glassHull) drawMesh(gpuBuffers.glassHull, hullM, VP, 0.14);
     gl.depthMask(true); gl.disable(gl.BLEND);
   }
@@ -1727,7 +1885,7 @@
     const cLo = (econ.capex_p10_kUSD ?? Math.round(econ.capex_total_kUSD*0.85)), cHi = (econ.capex_p90_kUSD ?? Math.round(econ.capex_total_kUSD*1.25));
     const lnorm = econ.lcoe_normalized || {};
     const delivNote = (lnorm.lcoe_delivered_usd_kwh !== undefined) ? `Deliv $${lnorm.lcoe_delivered_usd_kwh.toFixed(3)}/kWh | ` : "";
-    $("kpiLcoeDelta").textContent = `${delivNote}LCOE $${lLo}–$${lHi} | CAPEX $${econ.capex_total_kUSD.toFixed(0)}k ($${cLo}k–$${cHi}k)`;
+    $("kpiLcoeDelta").textContent = `${delivNote}LCOE $${lLo}–$${lHi} | CAPEX ${fmtUsdK(econ.capex_total_kUSD, 0, 2)} (${fmtUsdK(cLo, 0, 2)}–${fmtUsdK(cHi, 0, 2)})`;
 
     $("kpiSafety").textContent = `${uls.sf_mbl_3h.toFixed(2)}x Storm SF`;
     $("kpiSafetySub").textContent = `${uls.uls_pass ? 'PASS' : 'FAIL'} (DNV 1.85x) | ${aName}`;
@@ -1769,16 +1927,16 @@
     const maxB = Math.max(1, ...brkRows.map(x => x[1]));
     $("costBreakdownBars").innerHTML = brkRows.map(([lbl, v]) => `
       <div class="cost-bar-row">
-        <span style="width:205px;color:var(--muted);">${lbl}</span>
+        <span class="cost-lbl">${lbl}</span>
         <div class="cost-bar-track"><div class="cost-bar-fill" style="width:${Math.min(100,(v/maxB)*100).toFixed(1)}%"></div></div>
-        <span style="width:65px;text-align:right;font-weight:600;">$${v.toFixed(1)}k</span>
+        <span class="cost-val">${fmtUsdK(v, 1, 2)}</span>
       </div>`).join("");
     $("roiSummaryCard").innerHTML = `
       <div style="font-weight:700;color:var(--accent);margin-bottom:5px;">20-Year Project Cashflow Summary</div>
-      <div>Total Array CAPEX: <b>$${econ.capex_total_kUSD.toFixed(1)}k</b> <span style="color:var(--muted);">($${cLo}k–$${cHi}k)</span></div>
-      <div>Annual Marine O&amp;M: <b>$${(econ.opex_total_kUSD_yr||0).toFixed(1)}k/yr</b> | Availability: <b>${((econ.availability||0.95)*100).toFixed(1)}%</b></div>
+      <div>Total Array CAPEX: <b>${fmtUsdK(econ.capex_total_kUSD, 1, 2)}</b> <span style="color:var(--muted);">(${fmtUsdK(cLo, 0, 2)}–${fmtUsdK(cHi, 0, 2)})</span></div>
+      <div>Annual Marine O&amp;M: <b>${fmtUsdK(econ.opex_total_kUSD_yr||0, 1, 2)}/yr</b> | Availability: <b>${((econ.availability||0.95)*100).toFixed(1)}%</b></div>
       <div>Benchmark Alternative Power: <b>$${roi.incumbent_benchmark_usd_kwh.toFixed(2)}/kWh</b></div>
-      <div>20-Year Net Present Value: <b class="${roi.npv_20yr_usd>=0?'delta-pos':'delta-neg'}">$${(roi.npv_20yr_usd/1000).toFixed(1)}k</b></div>
+      <div>20-Year Net Present Value: <b class="${roi.npv_20yr_usd>=0?'delta-pos':'delta-neg'}">${fmtUsdK(roi.npv_20yr_usd/1000, 1, 2)}</b></div>
       <div>Simple Payback: <b>${roi.simple_payback_yr ? roi.simple_payback_yr + ' years' : 'Beyond 20 yr vs utility grid'}</b></div>`;
 
     $("pmSummaryTxt").innerHTML = `<b>Power Matrix Heatmap:</b> Electrical output [kW] across significant wave heights (0.25–9.75 m) and energy periods (4.5–19.5 s). Weighted by the ${site.region} wave climate, this array delivers <b>${econ.aep_array_mwh} MWh/yr</b> (Capacity Factor ${rec.performance.capacity_factor_pct}%).`;
@@ -1820,13 +1978,14 @@
     const cmp = ass.comparison_vs_baseline;
     if (cmp) {
       const fmtD = (v, unit, inv=false) => `<span class="${(inv ? v<=0 : v>=0) ? 'delta-pos' : 'delta-neg'}">${v>=0?'+':''}${v}${unit}</span>`;
+      const fmtDK = (v, inv=false) => `<span class="${(inv ? v<=0 : v>=0) ? 'delta-pos' : 'delta-neg'}">${fmtSignedUsdK(v)}</span>`;
       $("deltaSummaryBox").innerHTML = `
         <div><b>Optimal Reference:</b> ${cmp.baseline_hull_label || humanHull(cmp.baseline_hull)} + ${cmp.baseline_pto_label || PTO_SHORT[cmp.baseline_pto]}</div>
         <div style="margin-top:5px;">Annual Energy Change: ${fmtD(cmp.delta_aep_mwh_yr,' MWh/yr')} (${cmp.delta_aep_pct}%)</div>
         <div>Gross LCOE Change: ${fmtD(cmp.delta_lcoe_usd_kwh,' $/kWh',true)}${cmp.delta_delivered_lcoe_usd_kwh !== undefined ? ` | Delivered LCOE: ${fmtD(cmp.delta_delivered_lcoe_usd_kwh,' $/kWh',true)}` : ''}</div>
-        <div>Upfront CAPEX Change: ${fmtD(cmp.delta_capex_kUSD,'k',true)}${cmp.delta_units !== undefined ? ` | Active Units: <b>${cmp.units_active}x</b> (${cmp.delta_units>=0?'+':''}${cmp.delta_units})` : ''}</div>
+        <div>Upfront CAPEX Change: ${fmtDK(cmp.delta_capex_kUSD,true)}${cmp.delta_units !== undefined ? ` | Active Units: <b>${cmp.units_active}x</b> (${cmp.delta_units>=0?'+':''}${cmp.delta_units})` : ''}</div>
         <div>Buoy Mass: ${fmtD(cmp.delta_dry_mass_t,' t',true)} | Footprint: ${fmtD(cmp.delta_anchor_radius_m,' m',true)}</div>
-        <div>Storm Safety: ${fmtD(cmp.delta_uls_sf,'x')} | 20-Yr NPV: ${fmtD(cmp.delta_npv_kUSD,'k')}</div>`;
+        <div>Storm Safety: ${fmtD(cmp.delta_uls_sf,'x')} | 20-Yr NPV: ${fmtDK(cmp.delta_npv_kUSD,false)}</div>`;
     } else {
       $("deltaSummaryBox").textContent = "Showing the lowest-cost site-optimal design. Change any hull, drive, or mooring setting above to compare energy, cost, and safety deltas live.";
     }
@@ -1836,34 +1995,106 @@
   function openExplainModal(mode) {
     if (!activeAssessment) return;
     const ass = activeAssessment, rec = ass.recommended, ec = rec.economics, perf = rec.performance, site = ass.site, m = rec.mooring_and_anchors;
-    const brk = ec.capex_breakdown_array_kUSD || {};
+    const brk = ec.capex_breakdown_array_kUSD || {}, md = ass.multidirectional_wave_audit || {};
+    const rDir = Number(md.p_elec_ratio_vs_unidir ?? 1.0).toFixed(3);
+    const calMult = Number(rec.confidence.wecsim_calibration_mult || 1.0).toFixed(3);
+    const availFrac = Number(ec.availability || 0.95);
+    const nUnits = ec.units || 1;
+    const MNS = 'xmlns="http://www.w3.org/1998/Math/MathML" display="block"';
     if (mode === "energy") {
       $("calcModalTitle").textContent = "How Annual Energy Generation (AEP) & Confidence Range Are Calculated";
       $("calcModalBody").innerHTML = `
-        <p>Every energy estimate combines frequency-domain hydrodynamics, nonlinear calibration, and real ocean wave statistics for <b>${site.region}</b>:</p>
-        <h4>Step 1 · 3D Hydrodynamics &amp; 4-DOF Coupled Motion</h4>
-        <p>Each fine-mesh hull gives 6-DOF added mass, radiation damping, and wave excitation forces across 55 frequencies (upsampled to 160 frequencies). These couple to the <b>${rec.internal_pto.display_name}</b> and mooring stiffness matrix.</p>
-        <h4>Step 2 · 20x16 Sea-State Power Matrix Integration</h4>
-        <div class="formula-box">AEP_raw = sum_{Hs, Te} P_elec(Hs, Te) * Prob(Hs, Te) * 8,766 h/yr</div>
-        <h4>Step 3 · Time-Domain Calibration &amp; Availability</h4>
-        <p>Raw spectral power is multiplied by a multi-fidelity factor (<b>${rec.confidence.wecsim_calibration_mult || 1.0}x</b> learned from 54 coupled WEC-Sim + MoorDyn runs) plus weather-window availability (<b>${(ec.availability*100).toFixed(1)}%</b>) and 98% electrical array efficiency.</p>
-        <h4>Live Result &amp; 80% Conformal Confidence Interval</h4>
-        <div class="formula-box">Expected P50 = ${ec.aep_array_mwh} MWh/yr (${ec.units || 1} unit${(ec.units||1)>1?'s':''}, CF ${perf.capacity_factor_pct}%)<br/>80% Confidence Band (P10–P90): ${ec.aep_array_p10_mwh} – ${ec.aep_array_p90_mwh} MWh/yr</div>
-        ${ass.pto_verification ? `<h4>Verified PTO Drivetrain &amp; Time-Domain Check</h4><div class="formula-box">Drivetrain: ${ass.pto_verification.drivetrain_summary}<br/>Nonlinear RK4 Mean Net Output: ${ass.pto_verification.p_elec_td_kw} kW/unit (vs ${ass.pto_verification.p_elec_spectral_kw} kW spectral)<br/>Gen Speed: ${ass.pto_verification.gen_rpm_rms} RPM | Peak Load: ${ass.pto_verification.peak_load_str}<br/>Cut-in Hs: ${ass.pto_verification.cut_in_hs_m} m | Passive Hull Temp Rise: +${ass.pto_verification.hull_delta_t_c} C</div>` : ''}`;
+        <p>Every energy estimate couples 3D frequency-domain hydrodynamics, directional wave spreading, nonlinear WEC-Sim/RK4 calibration, and the site 20&times;16 scatter table for <b>${site.region}</b>:</p>
+        <h4>Step 1 &middot; 4-DOF Coupled Hull + Internal Sealed PTO Dynamics</h4>
+        <p>Each hull solves 6-DOF added mass <b>A</b>(&omega;), radiation damping <b>B</b>(&omega;), and wave excitation <b>F</b><sub>exc</sub>(&omega;, &theta;) coupled to the <b>${rec.internal_pto.display_name || rec.internal_pto.short_name}</b> and mooring stiffness <b>K</b><sub>moor</sub>:</p>
+        <div class="eq-card"><div class="eq-row"><div class="eq-math">
+          <math ${MNS}><mrow>
+            <mfenced open="[" close="]"><mrow>
+              <mo>-</mo><msup><mi>&omega;</mi><mn>2</mn></msup><mfenced><mrow><mi mathvariant="bold">M</mi><mo>+</mo><mi mathvariant="bold">A</mi><mo>(</mo><mi>&omega;</mi><mo>)</mo></mrow></mfenced>
+              <mo>+</mo><mi>i</mi><mi>&omega;</mi><mfenced><mrow><mi mathvariant="bold">B</mi><mo>(</mo><mi>&omega;</mi><mo>)</mo><mo>+</mo><msub><mi mathvariant="bold">C</mi><mi mathvariant="normal">PTO</mi></msub><mo>+</mo><msub><mi mathvariant="bold">B</mi><mi mathvariant="normal">visc</mi></msub><mo>+</mo><mi mathvariant="bold">G</mi></mrow></mfenced>
+              <mo>+</mo><mfenced><mrow><msub><mi mathvariant="bold">K</mi><mi mathvariant="normal">hydro</mi></msub><mo>+</mo><msub><mi mathvariant="bold">K</mi><mi mathvariant="normal">moor</mi></msub><mo>+</mo><msub><mi mathvariant="bold">K</mi><mi mathvariant="normal">PTO</mi></msub></mrow></mfenced>
+            </mfenced><mover><mi mathvariant="bold">&xi;</mi><mo>^</mo></mover><mo>=</mo><msub><mover><mi mathvariant="bold">F</mi><mo>^</mo></mover><mi mathvariant="normal">exc</mi></msub><mo>(</mo><mi>&omega;</mi><mo>,</mo><mi>&theta;</mi><mo>)</mo>
+          </mrow></math>
+        </div><span class="eq-num">(1)</span></div></div>
+
+        <h4>Step 2 &middot; 20&times;16 Sea-State Power Matrix &amp; Directional Spreading</h4>
+        <div class="eq-card"><div class="eq-row"><div class="eq-math">
+          <math ${MNS}><mrow>
+            <msub><mi mathvariant="normal">AEP</mi><mi mathvariant="normal">raw</mi></msub><mo>=</mo>
+            <msub><mi>r</mi><mi mathvariant="normal">dir</mi></msub><mo>&sdot;</mo><mn>8766</mn><mo>&sdot;</mo>
+            <munderover><mo>&sum;</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mn>20</mn></munderover>
+            <munderover><mo>&sum;</mo><mrow><mi>j</mi><mo>=</mo><mn>1</mn></mrow><mn>16</mn></munderover>
+            <msub><mi>P</mi><mi mathvariant="normal">elec</mi></msub><mo>(</mo><msub><mi>H</mi><mrow><mi>s</mi><mo>,</mo><mi>i</mi></mrow></msub><mo>,</mo><msub><mi>T</mi><mrow><mi>e</mi><mo>,</mo><mi>j</mi></mrow></msub><mo>)</mo>
+            <mo>&sdot;</mo><mi mathvariant="normal">Prob</mi><mo>(</mo><msub><mi>H</mi><mrow><mi>s</mi><mo>,</mo><mi>i</mi></mrow></msub><mo>,</mo><msub><mi>T</mi><mrow><mi>e</mi><mo>,</mo><mi>j</mi></mrow></msub><mo>)</mo>
+          </mrow></math>
+        </div><span class="eq-num">(2)</span></div>
+        <div class="eq-live">Directional spreading factor r_dir = ${rDir} (${md.sea_state_mode || 'site climate'}) &times; 8,766 h/yr</div></div>
+
+        <h4>Step 3 &middot; Multi-Fidelity Calibration &amp; Net Array P<sub>50</sub></h4>
+        <div class="eq-card"><div class="eq-row"><div class="eq-math">
+          <math ${MNS}><mrow>
+            <msub><mi mathvariant="normal">AEP</mi><mrow><mi>P</mi><mn>50</mn></mrow></msub><mo>=</mo>
+            <msub><mi>N</mi><mi mathvariant="normal">units</mi></msub><mo>&sdot;</mo>
+            <msub><mi>k</mi><mi mathvariant="normal">cal</mi></msub><mo>&sdot;</mo>
+            <msub><mi>&eta;</mi><mi mathvariant="normal">avail</mi></msub><mo>&sdot;</mo>
+            <msub><mi>&eta;</mi><mi mathvariant="normal">elec</mi></msub><mo>&sdot;</mo>
+            <msub><mi mathvariant="normal">AEP</mi><mi mathvariant="normal">raw</mi></msub>
+          </mrow></math>
+        </div><span class="eq-num">(3)</span></div>
+        <div class="eq-live">${nUnits} unit(s) &times; k_cal=${calMult} &times; avail=${(availFrac*100).toFixed(1)}% &times; 98.0% = <b>${ec.aep_array_mwh} MWh/yr</b> (CF ${perf.capacity_factor_pct}% | 80% CI: ${ec.aep_array_p10_mwh}–${ec.aep_array_p90_mwh} MWh/yr)</div></div>
+        ${ass.pto_verification ? `<h4>Verified PTO Drivetrain &amp; Nonlinear RK4 Time-Domain Check</h4><div class="eq-card"><div class="eq-live" style="margin-top:0;padding-top:0;border-top:0;">Drivetrain: ${ass.pto_verification.drivetrain_summary}<br/>Nonlinear RK4 Output: ${ass.pto_verification.p_elec_td_kw} kW/unit (vs ${ass.pto_verification.p_elec_spectral_kw} kW spectral) | Gen Speed: ${ass.pto_verification.gen_rpm_rms} RPM<br/>Peak Load: ${ass.pto_verification.peak_load_str} | Cut-in Hs: ${ass.pto_verification.cut_in_hs_m} m | Passive Hull Rise: +${ass.pto_verification.hull_delta_t_c} &deg;C</div></div>` : ''}`;
     } else {
+      const fcrPct = Number(ec.fcr_pct || 10.79);
+      const npvK = (ass.customer_roi ? ass.customer_roi.npv_20yr_usd : 0) / 1000.0;
       $("calcModalTitle").textContent = "How Upfront Cost (CAPEX) & Energy Cost (LCOE) Are Calculated";
       $("calcModalBody").innerHTML = `
-        <p>Costs are built bottom-up in <b>2026 USD</b> directly from physical buoy mass, PTO rating, mooring line count/grade, anchor type, export cable length, and marine installation days:</p>
-        <h4>Itemized Upfront CAPEX (Active Configuration)</h4>
+        <p>Costs are built bottom-up in <b>2026 USD</b> directly from physical buoy mass, sealed PTO rating, mooring lines, anchors, subsea export cable, and marine vessel installation:</p>
+        <h4>Step 1 &middot; Itemized Upfront CAPEX Equation</h4>
+        <div class="eq-card"><div class="eq-row"><div class="eq-math">
+          <math ${MNS}><mrow>
+            <msub><mi>C</mi><mi mathvariant="normal">CAPEX</mi></msub><mo>=</mo>
+            <mfenced><mrow>
+              <msub><mi>C</mi><mi mathvariant="normal">hull</mi></msub><mo>+</mo><msub><mi>C</mi><mi mathvariant="normal">PTO</mi></msub><mo>+</mo><msub><mi>C</mi><mi mathvariant="normal">moor</mi></msub><mo>+</mo><msub><mi>C</mi><mi mathvariant="normal">anc</mi></msub><mo>+</mo><msub><mi>C</mi><mi mathvariant="normal">cable</mi></msub><mo>+</mo><msub><mi>C</mi><mi mathvariant="normal">inst</mi></msub>
+            </mfenced><mo>&times;</mo><mn>1.10</mn>
+          </mrow></math>
+        </div><span class="eq-num">(1)</span></div>
+        <div class="eq-live">Total CAPEX = <b>${fmtUsdK(ec.capex_total_kUSD, 1, 2)}</b> (AACE Class-4 -15%/+25%: ${fmtUsdK(ec.capex_p10_kUSD, 0, 2)} – ${fmtUsdK(ec.capex_p90_kUSD, 0, 2)})</div></div>
         <ul>
-          <li><b>Marine Steel Hull &amp; Keel Ballast:</b> \$${(brk.hull_and_ballast||0).toFixed(1)}k (\$4.20/kg fabricated steel with deep-draft ring stiffening + \$0.45/kg ballast)</li>
-          <li><b>Internal Sealed PTO &amp; Generator:</b> \$${(brk.internal_pto||0).toFixed(1)}k (scaled by ${rec.internal_pto.rated_power_kW} kW + reaction torque/force)</li>
-          <li><b>Mooring Lines (${m.n_lines}x ${m.line_label}):</b> \$${(brk.mooring_lines||0).toFixed(1)}k</li>
-          <li><b>Seabed Anchors (${m.n_lines}x ${m.anchor_label}):</b> \$${(brk.anchors||0).toFixed(1)}k</li>
-          <li><b>Power Export Cable &amp; Marine Installation:</b> \$${((brk.export_cable||0)+(brk.installation_marine||0)).toFixed(1)}k</li>
-          <li><b>Engineering &amp; 10% Contingency:</b> \$${(brk.dev_and_contingency||0).toFixed(1)}k</li>
+          <li><b>Marine Steel Hull &amp; Keel Ballast:</b> ${fmtUsdK(brk.hull_and_ballast||0, 1, 2)} ($4.20/kg steel + $0.45/kg ballast)</li>
+          <li><b>Internal Sealed PTO &amp; Generator:</b> ${fmtUsdK(brk.internal_pto||0, 1, 2)} (${rec.internal_pto.rated_power_kW} kW rating)</li>
+          <li><b>Mooring Lines (${m.n_lines}x ${m.line_label}) &amp; Anchors (${m.anchor_label}):</b> ${fmtUsdK(brk.mooring_lines||0, 1, 2)} + ${fmtUsdK(brk.anchors||0, 1, 2)}</li>
+          <li><b>Export Cable &amp; Marine Installation:</b> ${fmtUsdK((brk.export_cable||0)+(brk.installation_marine||0), 1, 2)}</li>
+          <li><b>Engineering &amp; 10% Contingency:</b> ${fmtUsdK(brk.dev_and_contingency||0, 1, 2)}</li>
         </ul>
-        <div class="formula-box">Total CAPEX = \$${ec.capex_total_kUSD.toFixed(1)}k (AACE Class-4 -15%/+25% range: \$${ec.capex_p10_kUSD}k – \$${ec.capex_p90_kUSD}k)<br/>Gross WEC LCOE = (FCR [${ec.fcr_pct}%] * CAPEX + OPEX [\$${ec.opex_total_kUSD_yr}k/yr]) / (${ec.aep_array_mwh} MWh * 1000) = \$${ec.lcoe_usd_kwh.toFixed(3)}/kWh<br/>${ec.lcoe_normalized ? `Useful Load-Delivered LCOE (${ec.lcoe_normalized.sizing_mode}): <b>\$${ec.lcoe_normalized.lcoe_delivered_usd_kwh.toFixed(3)}/kWh</b> (${ec.lcoe_normalized.useful_delivered_mwh_yr} MWh/yr useful delivered, ${ec.lcoe_normalized.spilled_or_wake_loss_pct}% curtailed/wake loss, Specific CAPEX \$${(ec.lcoe_normalized.specific_capex_usd_per_kw_mean||0).toLocaleString()}/kW_mean)<br/>` : ''}Full Cost Range (combining CAPEX &amp; P10–P90 Energy): \$${ec.lcoe_low_usd_kwh} – \$${ec.lcoe_high_usd_kwh}/kWh</div>`;
+        <h4>Step 2 &middot; Levelized Cost of Energy (LCOE)</h4>
+        <div class="eq-card"><div class="eq-row"><div class="eq-math">
+          <math ${MNS}><mrow>
+            <mi mathvariant="normal">LCOE</mi><mo>=</mo>
+            <mfrac>
+              <mrow><mi mathvariant="normal">FCR</mi><mo>&sdot;</mo><msub><mi>C</mi><mi mathvariant="normal">CAPEX</mi></msub><mo>+</mo><msub><mi>C</mi><mi mathvariant="normal">OPEX</mi></msub></mrow>
+              <msub><mi>E</mi><mi mathvariant="normal">annual</mi></msub>
+            </mfrac>
+            <mo>=</mo>
+            <mfrac>
+              <mrow><mn>${(fcrPct/100).toFixed(4)}</mn><mo>&times;</mo><mtext>${fmtUsdK(ec.capex_total_kUSD,1,2)}</mtext><mo>+</mo><mtext>${fmtUsdK(ec.opex_total_kUSD_yr,1,2)}/yr</mtext></mrow>
+              <mrow><mn>${Number(ec.aep_array_mwh).toLocaleString()}</mn><mtext>&nbsp;MWh</mtext><mo>&times;</mo><msup><mn>10</mn><mn>3</mn></msup></mrow>
+            </mfrac>
+            <mo>=</mo><mtext>$${ec.lcoe_usd_kwh.toFixed(3)}/kWh</mtext>
+          </mrow></math>
+        </div><span class="eq-num">(2)</span></div>
+        <div class="eq-live">Full Uncertainty Band (CAPEX &amp; P10–P90 Energy): $${ec.lcoe_low_usd_kwh} – $${ec.lcoe_high_usd_kwh}/kWh | 20-Yr NPV: ${fmtUsdK(npvK, 1, 2)}</div></div>
+        ${ec.lcoe_normalized ? `<h4>Step 3 &middot; Load-Delivered Normalized LCOE (${ec.lcoe_normalized.sizing_mode})</h4>
+        <div class="eq-card"><div class="eq-row"><div class="eq-math">
+          <math ${MNS}><mrow>
+            <msub><mi mathvariant="normal">LCOE</mi><mi mathvariant="normal">deliv</mi></msub><mo>=</mo>
+            <mfrac>
+              <mrow><mi mathvariant="normal">FCR</mi><mo>&sdot;</mo><msub><mi>C</mi><mi mathvariant="normal">CAPEX</mi></msub><mo>+</mo><msub><mi>C</mi><mi mathvariant="normal">OPEX</mi></msub></mrow>
+              <mrow><msub><mi>E</mi><mi mathvariant="normal">deliv</mi></msub><mo>(</mo><mn>${ec.lcoe_normalized.useful_delivered_mwh_yr}</mn><mtext>&nbsp;MWh/yr</mtext><mo>)</mo></mrow>
+            </mfrac>
+            <mo>=</mo><mtext>$${ec.lcoe_normalized.lcoe_delivered_usd_kwh.toFixed(3)}/kWh</mtext>
+          </mrow></math>
+        </div><span class="eq-num">(3)</span></div>
+        <div class="eq-live">Curtailed/Wake Loss: ${ec.lcoe_normalized.spilled_or_wake_loss_pct}% | Specific CAPEX: $${(ec.lcoe_normalized.specific_capex_usd_per_kw_mean||0).toLocaleString()}/kW_mean</div></div>` : ''}`;
     }
     $("calcModal").style.display = "flex";
   }
@@ -2045,6 +2276,16 @@
     $("btnExplainEnergy").onclick = () => openExplainModal("energy");
     $("btnExplainCost").onclick = () => openExplainModal("cost");
     $("btnCloseCalcModal").onclick = () => { $("calcModal").style.display = "none"; };
+    $("calcModal").onclick = (e) => { if (e.target === $("calcModal")) $("calcModal").style.display = "none"; };
+    const toggleMobSide = (sideId, btnId, otherSideId, otherBtnId) => {
+      const s = $(sideId), b = $(btnId), os = $(otherSideId), ob = $(otherBtnId);
+      const willOpen = s.classList.contains("mob-collapsed");
+      s.classList.toggle("mob-collapsed", !willOpen);
+      b.classList.toggle("open", willOpen);
+      if (willOpen && os && ob) { os.classList.add("mob-collapsed"); ob.classList.remove("open"); }
+    };
+    $("btnMobLeft").onclick = () => toggleMobSide("leftSidebar", "btnMobLeft", "rightSidebar", "btnMobRight");
+    $("btnMobRight").onclick = () => toggleMobSide("rightSidebar", "btnMobRight", "leftSidebar", "btnMobLeft");
 
     $("btnExportZip").onclick = async () => {
       if (!apiConfig.enabled) { $("ipModal").style.display = "flex"; return; }
