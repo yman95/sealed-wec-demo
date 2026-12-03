@@ -68,6 +68,12 @@
     padding: 4px 10px; font-size: 11px; color: var(--text); display: flex; align-items: center; gap: 7px; backdrop-filter: blur(5px);
   }
   .wave-bar { width: 76px; height: 8px; border-radius: 99px; background: linear-gradient(90deg, #124ce6, #28c2e0 50%, #f23833); }
+  .latch-badge {
+    background: rgba(15,23,42,0.90); border: 1px solid var(--border); border-radius: 99px;
+    padding: 4px 10px; font-size: 11px; font-weight: 700; color: #94a3b8;
+    display: inline-flex; align-items: center; gap: 6px; backdrop-filter: blur(5px);
+  }
+  .latch-badge .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
   .hud-specs {
     position: absolute; bottom: 10px; left: 10px; right: 10px;
     background: rgba(10,16,30,0.86); border: 1px solid var(--border); border-radius: 8px;
@@ -339,6 +345,7 @@
           <button class="hud-btn active" id="btnWaveAnim">Live Waves: ON</button>
         </div>
         <div class="hud-group">
+          <span class="latch-badge" id="hudLatchBadge"><span class="dot"></span>PASSIVE · Free Damping</span>
           <div class="wave-legend" title="Blue = wave trough (-Hs/2), Cyan = calm water, Red = wave crest (+Hs/2)">
             <span style="color:#60a5fa;font-weight:600;" id="legTrough">Trough -1.4m</span>
             <span class="wave-bar"></span>
@@ -465,8 +472,10 @@
           <select id="custControlMode">
             <option value="passive">Passive Linear Damping (Baseline)</option>
             <option value="phase_latching">Causal Phase-Latching Control</option>
-            <option value="causal_pi_velocity">Causal PI Velocity (Reactive + I2R)</option>
+            <option value="wavespring_neg_k">CorPower-Class WaveSpring (Neg-k Passive)</option>
             <option value="declutching">Phase Declutching Freewheel</option>
+            <option value="hybrid_latch_declutch">Hybrid Auto-Sync (Latch + Declutch)</option>
+            <option value="causal_pi_velocity">Causal PI Velocity (Reactive + I2R)</option>
           </select>
         </label>
         <div id="pendulumOpts" style="display:none;">
@@ -1122,6 +1131,12 @@
       buildBoxArrays(trPos, trNorm, trCol, 0, 0, 0, Math.max(0.16, 0.06*rg), Math.max(0.16, 0.06*rg), rg*2.15, [0.75, 0.82, 0.90]);
       gpuBuffers.ptoTrunnion = createMeshObj(trPos, trNorm, trCol);
     }
+    const cbW = Math.max(0.14, 0.052 * hm.r_wl);
+    const chPos=[], chNorm=[], chCol=[], cfPos=[], cfNorm=[], cfCol=[];
+    buildBoxArrays(chPos, chNorm, chCol, 0, 0, 0, cbW*1.3, cbW*0.95, cbW*1.6, [0.96, 0.36, 0.14]);
+    buildBoxArrays(cfPos, cfNorm, cfCol, 0, 0, 0, cbW*1.3, cbW*0.95, cbW*1.6, [0.10, 0.82, 0.56]);
+    gpuBuffers.latchClampHold = createMeshObj(chPos, chNorm, chCol);
+    gpuBuffers.latchClampFree = createMeshObj(cfPos, cfNorm, cfCol);
 
     const m = scene3d.mooring_3d;
     gpuBuffers.anchors = m.lines.map(() => buildCylinderMesh(Math.max(0.9, 0.045 * hm.r_wl * 3), Math.max(0.8, 0.025 * m.depth_m), 10, [0.94, 0.27, 0.27]));
@@ -1287,6 +1302,46 @@
     drawMesh(dw, mat4Identity(), vpMat, 0.36);
   }
 
+  let lastLatchBadgeTxt = "";
+  function evalControlledPtoMotion(phase, phQ, ctrlMode, twOverTn) {
+    const PI2 = 2.0 * Math.PI;
+    const f = (((-phase) % PI2) + PI2) % PI2 / PI2;
+    let qNorm = Math.cos(phase + phQ);
+    let state = "FREE";
+    let label = "PASSIVE · Free Damping";
+    let col = "#94a3b8";
+    const effLatch = ctrlMode === "phase_latching" || (ctrlMode === "hybrid_latch_declutch" && twOverTn >= 1.35);
+    const effDec = ctrlMode === "declutching" || (ctrlMode === "hybrid_latch_declutch" && twOverTn < 1.35);
+    if (effLatch) {
+      const holdFrac = Math.max(0.16, Math.min(0.30, 0.24 * Math.max(0.7, (twOverTn - 1.0) / 1.4)));
+      if (!waveAnimOn) {
+        qNorm = 1.0; state = "HOLD"; label = "LATCHED · Crest Hold"; col = "#f97316";
+      } else if (f < holdFrac) {
+        qNorm = 1.08; state = "HOLD"; label = "LATCHED · Crest Hold"; col = "#f97316";
+      } else if (f < 0.5) {
+        const s = (f - holdFrac) / Math.max(0.05, 0.5 - holdFrac);
+        qNorm = 1.08 * Math.cos(Math.PI * s); state = "GEN"; label = "RELEASED · Peak Gen"; col = "#10b981";
+      } else if (f < 0.5 + holdFrac) {
+        qNorm = -1.08; state = "HOLD"; label = "LATCHED · Trough Hold"; col = "#f97316";
+      } else {
+        const s = (f - 0.5 - holdFrac) / Math.max(0.05, 0.5 - holdFrac);
+        qNorm = -1.08 * Math.cos(Math.PI * s); state = "GEN"; label = "RELEASED · Peak Gen"; col = "#10b981";
+      }
+    } else if (ctrlMode === "wavespring_neg_k") {
+      qNorm = 1.24 * Math.cos(phase + 0.15 * phQ);
+      state = "GEN"; label = "WAVESPRING · Neg-k Sync"; col = "#22d3ee";
+    } else if (effDec) {
+      const drvV = Math.sin(phase) * Math.sin(phase + 0.35 * phQ);
+      qNorm = 1.12 * Math.cos(phase + 0.35 * phQ);
+      if (drvV > 0.0) { state = "GEN"; label = "DECLUTCH · Peak Engaged"; col = "#34d399"; }
+      else { state = "FREE"; label = "DECLUTCH · Freewheel"; col = "#818cf8"; }
+    } else if (ctrlMode === "causal_pi_velocity") {
+      qNorm = 1.16 * Math.cos(phase);
+      state = "GEN"; label = "CAUSAL PI · Reactive Sync"; col = "#c084fc";
+    }
+    return { qNorm, state, label, col };
+  }
+
   function renderFrame(nowMs) {
     requestAnimationFrame(renderFrame);
     if (!gl) return;
@@ -1336,29 +1391,48 @@
     drawMesh(gpuBuffers.cgMesh, mat4Mul(hullM, mat4Translate(...toGL(pto.cg_point))), VP, 1.0);
     drawMesh(gpuBuffers.cbMesh, mat4Mul(hullM, mat4Translate(...toGL(pto.cb_point))), VP, 1.0);
 
+    const ctrlMode = (wm.control_mode || (activeAssessment && activeAssessment.request && activeAssessment.request.control_mode) || ($("custControlMode") && $("custControlMode").value) || "passive");
+    const twOverTn = wm.tw_over_tn || (wm.tp_s / Math.max(2.0, wm.t_n_eff_s || (scene3d.internal_pto_3d && scene3d.internal_pto_3d.tuned_period_s) || 5.5));
+    const ctrlKin = evalControlledPtoMotion(phase, phQ, ctrlMode, twOverTn);
+    if ($("hudLatchBadge") && ctrlKin.label !== lastLatchBadgeTxt) {
+      lastLatchBadgeTxt = ctrlKin.label;
+      const lb = $("hudLatchBadge");
+      lb.style.color = ctrlKin.col;
+      lb.style.borderColor = ctrlKin.col;
+      lb.innerHTML = `<span class="dot"></span>${ctrlKin.label}`;
+    }
+    const showClamp = (ctrlMode !== "passive" && ctrlMode !== "causal_pi_velocity");
+    const clampMesh = (ctrlKin.state === "HOLD") ? gpuBuffers.latchClampHold : gpuBuffers.latchClampFree;
+
     if (pto.architecture === "arch_a_heave") {
       const yMid = 0.5*(pto.rail_z_min+pto.rail_z_max);
       drawMesh(gpuBuffers.ptoRail, mat4Mul(hullM, mat4Translate(xc, yMid, -pto.rail_offset_y)), VP, 1.0);
       drawMesh(gpuBuffers.ptoRail, mat4Mul(hullM, mat4Translate(xc, yMid, +pto.rail_offset_y)), VP, 1.0);
-      const q4 = Math.min(pto.stroke_limit_m*0.72, 0.85*wm.pto_amp)*Math.cos(phase + phQ);
+      const q4 = Math.max(-pto.stroke_limit_m*0.84, Math.min(pto.stroke_limit_m*0.84, 0.85*wm.pto_amp*ctrlKin.qNorm));
       drawMesh(gpuBuffers.ptoMain, mat4Mul(hullM, mat4Translate(xc, pto.z_center+q4, 0)), VP, 1.0);
+      if (showClamp && clampMesh) {
+        drawMesh(clampMesh, mat4Mul(hullM, mat4Translate(xc, pto.z_center+q4, -pto.rail_offset_y)), VP, 1.0);
+        drawMesh(clampMesh, mat4Mul(hullM, mat4Translate(xc, pto.z_center+q4, +pto.rail_offset_y)), VP, 1.0);
+      }
     } else if (pto.architecture === "arch_b_pendulum") {
-      const phiAmp = Math.min(0.82, Math.max(0.36, 2.6 * (wm.pto_amp || 0.15)));
-      const phi = phiAmp * (0.85 * Math.cos(phase + phQ) + 0.15 * Math.cos(1.37 * phase - 0.5));
+      const phiAmp = Math.min(0.84, Math.max(0.36, 2.6 * (wm.pto_amp || 0.15)));
+      const phi = Math.max(-0.88, Math.min(0.88, phiAmp * ctrlKin.qNorm));
       const alR = pto.alpha_deg*Math.PI/180.0;
       const pivM = mat4Mul(hullM, mat4Mul(mat4Translate(xc, pto.z_pivot, 0), mat4RotateX(alR)));
       if (gpuBuffers.ptoHub) drawMesh(gpuBuffers.ptoHub, mat4Mul(pivM, mat4RotateX(Math.PI/2)), VP, 1.0);
+      if (showClamp && clampMesh) drawMesh(clampMesh, mat4Mul(pivM, mat4Translate(0, 0, Math.max(0.18, 0.12*pto.arm_length_m))), VP, 1.0);
       const swingM = mat4Mul(pivM, mat4RotateZ(phi));
       drawMesh(gpuBuffers.ptoArm, mat4Mul(swingM, mat4Translate(0, -0.5*pto.arm_length_m, 0)), VP, 1.0);
       drawMesh(gpuBuffers.ptoBob, mat4Mul(swingM, mat4Translate(0, -pto.arm_length_m, 0)), VP, 1.0);
     } else {
       // Coupled gyroscopic gimbal precession driven by hull pitch angular velocity tau_gyro = omega_pitch x H_fw
-      const eps = Math.min(1.05, Math.max(0.18, 1.15*wm.pto_amp))*Math.cos(phase + phQ);
+      const eps = Math.max(-1.05, Math.min(1.05, Math.min(1.05, Math.max(0.18, 1.15*wm.pto_amp))*ctrlKin.qNorm));
       const rpm = Math.max(150.0, pto.flywheel_rpm || 450.0);
       const spinRate = Math.min(28.0, 0.024 * rpm);
       const spin = waveAnimOn ? tSec * spinRate : 0.0;
       const mountM = mat4Mul(hullM, mat4Translate(xc, pto.z_center, 0));
       drawMesh(gpuBuffers.ptoTrunnion, mountM, VP, 1.0);
+      if (showClamp && clampMesh) drawMesh(clampMesh, mat4Mul(mountM, mat4Translate(0, 0, pto.gimbal_radius)), VP, 1.0);
       const gM = mat4Mul(mountM, mat4RotateX(eps));
       drawMesh(gpuBuffers.ptoGimbal, gM, VP, 1.0);
       drawMesh(gpuBuffers.ptoFw, mat4Mul(gM, mat4RotateY(spin)), VP, 1.0);
@@ -1462,7 +1536,7 @@
   function buildShowcaseMooringLines(rFair, zFair, rAnc, depthM, nLines, wWet, lU, moorCfg) {
     const lines = [], isTaut = moorCfg.includes("taut");
     for (let k=0; k<nLines; k++) {
-      const phi = (2*Math.PI*k)/Math.max(1,nLines), cp=Math.cos(phi), sp=Math.sin(phi), pts=[];
+      const phi = (nLines === 1) ? Math.PI : (2*Math.PI*k)/Math.max(1,nLines), cp=Math.cos(phi), sp=Math.sin(phi), pts=[];
       const chord = Math.hypot(Math.max(2, rAnc-rFair), Math.max(2, depthM+zFair));
       const sag = isTaut ? Math.min(0.03*depthM, 0.12*Math.max(0, lU-chord)) : Math.min(0.18*depthM, 0.55*Math.sqrt(Math.max(0, lU*lU-chord*chord)));
       for (let i=0; i<=20; i++) {
@@ -1506,13 +1580,36 @@
 
     const scalePow = Math.pow(lam, 2.2);
     const ctrlMode = overrides.control_mode || "passive";
-    const ctrlGain = ctrlMode === "phase_latching" ? 1.16 : (ctrlMode === "causal_pi_velocity" ? 1.22 : (ctrlMode === "declutching" ? 1.09 : 1.0));
+    const tpMeanSite = siteObj.te_mean_s / 0.8572;
+    const tpTuneUse = overrides.tp_tune || baseRec.tp_tune || 5.5;
+    const twTnRatio = tpMeanSite / Math.max(2.0, tpTuneUse * 0.88);
+    const isHeaveArch = baseRec.arch === "arch_a_heave";
+    const isPendArch = baseRec.arch === "arch_b_pendulum";
+    const CTRL_META = {
+      passive: { ptoCapex: 1.00, ptoOm: 1.00 },
+      phase_latching: { ptoCapex: 1.04, ptoOm: 1.02 },
+      wavespring_neg_k: { ptoCapex: 1.07, ptoOm: 1.03 },
+      declutching: { ptoCapex: 1.03, ptoOm: 1.02 },
+      hybrid_latch_declutch: { ptoCapex: 1.06, ptoOm: 1.03 },
+      causal_pi_velocity: { ptoCapex: 1.16, ptoOm: 1.09 },
+    }[ctrlMode] || { ptoCapex: 1.00, ptoOm: 1.00 };
+    let ctrlGain = 1.0;
+    if (ctrlMode === "wavespring_neg_k") {
+      ctrlGain = isHeaveArch ? Math.min(2.15, Math.max(1.02, 1.04 + 0.55 * Math.max(0, twTnRatio - 1.15))) : (isPendArch ? Math.min(1.28, 1.0 + 0.14 * Math.max(0, twTnRatio - 1.2)) : 1.01);
+    } else if (ctrlMode === "phase_latching") {
+      ctrlGain = isHeaveArch ? Math.min(1.38, Math.max(0.98, twTnRatio > 1.8 ? 1.0 + 0.22 * (twTnRatio - 1.8) : 0.99)) : (isPendArch ? 0.98 : 0.95);
+    } else if (ctrlMode === "declutching") {
+      ctrlGain = isHeaveArch ? (twTnRatio < 1.35 ? 1.14 : 1.02) : 0.94;
+    } else if (ctrlMode === "hybrid_latch_declutch") {
+      ctrlGain = isHeaveArch ? (twTnRatio < 1.35 ? 1.13 : (twTnRatio > 1.8 ? Math.min(1.38, 1.0 + 0.22 * (twTnRatio - 1.8)) : 1.04)) : 1.00;
+    } else if (ctrlMode === "causal_pi_velocity") {
+      ctrlGain = isHeaveArch ? Math.min(1.42, 1.04 + 0.20 * Math.abs(twTnRatio - 1.0)) : (isPendArch ? 1.08 : 1.01);
+    }
     let spreadMode = overrides.sea_state_mode || ($("inWaveSpread") && $("inWaveSpread").value) || "site_auto";
     if (spreadMode === "site_auto") {
       const waveAge = siteObj.te_mean_s / Math.sqrt(Math.max(0.5, siteObj.hs_mean_m));
       spreadMode = siteObj.site_sea_state_mode || (waveAge >= 6.4 ? "narrow_swell" : (siteObj.te_mean_s < 7.5 ? "broad_windsea" : "moderate_spread"));
     }
-    const isHeaveArch = baseRec.arch === "arch_a_heave";
     const spreadPowFactor = spreadMode === "unidirectional" ? 1.00 : (
       isHeaveArch
         ? (spreadMode === "narrow_swell" ? 0.992 : (spreadMode === "broad_windsea" ? 0.945 : (spreadMode === "bimodal_crossed" ? 0.960 : 0.978)))
@@ -1554,7 +1651,7 @@
     const cHullK = +((brk0[0] / uRef) * unitsUse * learnU * hullScale).toFixed(1);
     const kwDeltaRatio = Math.max(0.4, (0.45 + 0.55 * (ratedKw / Math.max(1, baseRec.rated_kw))));
     const fwMatMult = (baseRec.arch === "arch_c_gyro" && overrides.fw_mat === "carbon" && baseRec.fw_mat !== "carbon") ? 1.18 : 1.0;
-    const cPtoK = +((brk0[1] / uRef) * unitsUse * learnU * kwDeltaRatio * fwMatMult * (0.6 + 0.4 * Math.pow(lam, 1.4))).toFixed(1);
+    const cPtoK = +((brk0[1] / uRef) * unitsUse * learnU * kwDeltaRatio * fwMatMult * CTRL_META.ptoCapex * (0.6 + 0.4 * Math.pow(lam, 1.4))).toFixed(1);
 
     const mLearn = Math.pow(unitsUse, -0.04) / Math.pow(uRef, -0.04);
     const cLinesK = +((nLines * lLine * lineMeta.cost_m / 1000.0) * unitsUse * Math.pow(unitsUse, -0.04)).toFixed(1);
@@ -1570,7 +1667,7 @@
     const capexTotal = +(directK + cDevContK).toFixed(1);
     const capexP10 = +(0.85 * capexTotal).toFixed(1), capexP90 = +(1.25 * capexTotal).toFixed(1);
 
-    const opexYr = +Math.max(15.0, baseRec.opex_yr_k * (unitsUse / uRef) * (0.5 + 0.5 * (capexTotal / Math.max(1, baseRec.capex_total_k * (unitsUse / uRef))))).toFixed(1);
+    const opexYr = +Math.max(15.0, baseRec.opex_yr_k * (unitsUse / uRef) * CTRL_META.ptoOm * (0.5 + 0.5 * (capexTotal / Math.max(1, baseRec.capex_total_k * (unitsUse / uRef))))).toFixed(1);
     const fcr = (baseRec.fcr_pct || 10.79) / 100.0;
     const lcoe = +((fcr * capexTotal + opexYr) / Math.max(1.0, aepArr)).toFixed(3);
     const lcoeLow = +((fcr * capexP10 + 0.90 * opexYr) / Math.max(1.0, aepArrP90)).toFixed(3);
@@ -1777,6 +1874,9 @@
         wave_motion: {
           hs_m: siteObj.hs_mean_m,
           tp_s: tpS,
+          control_mode: ctrlMode,
+          t_n_eff_s: +(tpTuneUse * 0.88).toFixed(2),
+          tw_over_tn: +twTnRatio.toFixed(3),
           sea_state_mode: spreadMode,
           heave_amp_m: +(wv[0] * moorHeaveMult).toFixed(3),
           surge_amp_m: +(wv[1] * moorSurgeMult).toFixed(3),
@@ -2264,6 +2364,7 @@
     $("custM2").oninput = () => { $("lblM2").textContent = `${Math.round(parseFloat($("custM2").value)*100)}%`; };
     $("inSizingMode").onchange = () => { if (activeAssessment && activeAssessment.is_custom) runCustomize(); else runRecommend(); };
     if ($("inWaveSpread")) $("inWaveSpread").onchange = () => { if (activeAssessment && activeAssessment.is_custom) runCustomize(); else runRecommend(); };
+    if ($("custControlMode")) $("custControlMode").onchange = () => { if (activeAssessment && activeAssessment.is_custom) runCustomize(); else runRecommend(); };
     $("btnRecommend").onclick = runRecommend;
     $("btnApplyCustom").onclick = runCustomize;
     $("btnResetBaseline").onclick = () => { if (baselineAssessment) { syncRightControlsFromAssessment(baselineAssessment); renderAssessment(baselineAssessment); setStatus("Reset to Site-Optimal"); } };
