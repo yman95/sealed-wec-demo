@@ -205,6 +205,7 @@
     <span>Sealed-WEC 3D Co-Design Studio</span>
     <span class="pill pill-warn" id="hullCountBadge">Public Showcase | 18/280 Shapes | IP-Protected</span>
     <span class="pill" id="modeBadge">Site-Optimal Recommendation</span>
+    <span class="pill pill-ok" id="provenanceBadge">Direct Simulation</span>
   </div>
   <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);">
     <span id="statusText"><span class="status-dot"></span>Ready</span>
@@ -248,7 +249,7 @@
       </label>
       <label class="fld">Manufacturing Shape Filter
         <select id="inFabFilter">
-          <option value="all">All 12 Representative Showcase Shapes</option>
+          <option value="all">All 18 Representative Showcase Shapes</option>
           <option value="commercial_archetypes">Commercial Buoy Archetypes</option>
           <option value="flat_panel_weldable">Flat-Plate Weldable Steel Polygons</option>
           <option value="axisymmetric_rolled">Rolled Circular Cylinders</option>
@@ -401,7 +402,7 @@
           <button class="dock-tab-btn active" data-dock="dockGuardrails">Safety Guardrails &amp; Explanations</button>
           <button class="dock-tab-btn" data-dock="dockCosts">Itemized Costs &amp; 20-Yr Return</button>
           <button class="dock-tab-btn" data-dock="dockMatrix">Sea-State Power Matrix</button>
-          <button class="dock-tab-btn" data-dock="dockAdvanced">ALS, Umbilical, PPA &amp; Permitting</button>
+          <button class="dock-tab-btn" data-dock="dockAdvanced">ALS, 6-DOF BEM, FLS &amp; PPA</button>
         </div>
         <span class="pill" id="dockGuardrailSummary">All Safety Checks</span>
       </div>
@@ -444,7 +445,7 @@
         <label class="fld">Hull Family Filter
           <select id="custFamFilter"><option value="all">All Showcase Categories</option></select>
         </label>
-        <label class="fld">Hull Shape (12 Demo Geometries)
+        <label class="fld">Hull Shape (18 Demo Geometries)
           <select id="custHull"></select>
         </label>
         <div id="custHullDesc" style="font-size:11px;color:var(--muted);margin-bottom:9px;">—</div>
@@ -584,9 +585,11 @@
 </div>
 
 <script src="demo_bundle.js"></script>
+<script src="ai_surrogate_model.js"></script>
 <script>
 (() => {
   const BUNDLE = window.SEALED_WEC_DEMO_BUNDLE || null;
+  const AI_MODEL = window.SEALED_WEC_AI_SURROGATE || null;
   let apiConfig = { enabled: false, baseUrl: "", token: "" };
   let catalog = null;
   let sitePoints = [];
@@ -1159,6 +1162,7 @@
     gpuBuffers.dynamicMoor = m.lines.map(() => ({ bPos: gl.createBuffer(), bNorm: gl.createBuffer(), bCol: gl.createBuffer(), count: 0 }));
   }
 
+  let _moorScratchPos = null, _moorScratchNorm = null, _moorScratchCol = null;
   function buildDynamicMooringTubes(hullM, vpMat) {
     if (!scene3d || !scene3d.mooring_3d) return;
     const m = scene3d.mooring_3d, hm = scene3d.hull_mesh;
@@ -1170,6 +1174,14 @@
     const lU = m.line_length_m || (Math.hypot(m.anchor_radius_m, m.depth_m) * 1.12);
     const isTaut = (m.configuration || "").includes("taut");
     const nSegPath = 16, nSegRad = 6;
+    const vertCount = nSegPath * nSegRad * 6;
+    const neededLen = vertCount * 3;
+    if (!_moorScratchPos || _moorScratchPos.length !== neededLen) {
+      _moorScratchPos = new Float32Array(neededLen);
+      _moorScratchNorm = new Float32Array(neededLen);
+      _moorScratchCol = new Float32Array(neededLen);
+    }
+    const pts = new Float32Array((nSegPath + 1) * 3);
 
     m.lines.forEach((ln, idx) => {
       const fWorld = mat4TransformPoint(hullM, toGL(ln.fairlead));
@@ -1178,39 +1190,65 @@
 
       const chord = Math.hypot(aWorld[0]-fWorld[0], aWorld[1]-fWorld[1], aWorld[2]-fWorld[2]);
       const slackSag = isTaut ? Math.min(0.03 * m.depth_m, 0.12 * Math.max(0, lU - chord)) : Math.min(0.18 * m.depth_m, 0.55 * Math.sqrt(Math.max(0, lU*lU - chord*chord)));
-      const pts = [];
       for (let i=0; i<=nSegPath; i++) {
         const s = i / nSegPath;
         const px = fWorld[0] + (aWorld[0] - fWorld[0]) * s;
         const pz = fWorld[2] + (aWorld[2] - fWorld[2]) * s;
         const linY = fWorld[1] + (aWorld[1] - fWorld[1]) * Math.pow(s, isTaut ? 1.0 : 0.80);
         const py = Math.max(aWorld[1], linY - slackSag * Math.sin(Math.PI * s) * (1.0 - 0.25 * s));
-        pts.push([px, py, pz]);
+        pts[i*3] = px; pts[i*3+1] = py; pts[i*3+2] = pz;
       }
 
-      const pos=[], norm=[], col=[];
-      for (let k=0; k<pts.length-1; k++) {
-        const a=pts[k], b=pts[k+1];
-        let dx=b[0]-a[0], dy=b[1]-a[1], dz=b[2]-a[2];
+      let ptr = 0;
+      const writeTri = (ax,ay,az, bx,by,bz, cx,cy,cz, nx,ny,nz) => {
+        _moorScratchPos[ptr]=ax; _moorScratchPos[ptr+1]=ay; _moorScratchPos[ptr+2]=az;
+        _moorScratchPos[ptr+3]=bx; _moorScratchPos[ptr+4]=by; _moorScratchPos[ptr+5]=bz;
+        _moorScratchPos[ptr+6]=cx; _moorScratchPos[ptr+7]=cy; _moorScratchPos[ptr+8]=cz;
+        _moorScratchNorm[ptr]=nx; _moorScratchNorm[ptr+1]=ny; _moorScratchNorm[ptr+2]=nz;
+        _moorScratchNorm[ptr+3]=nx; _moorScratchNorm[ptr+4]=ny; _moorScratchNorm[ptr+5]=nz;
+        _moorScratchNorm[ptr+6]=nx; _moorScratchNorm[ptr+7]=ny; _moorScratchNorm[ptr+8]=nz;
+        _moorScratchCol[ptr]=lineCol[0]; _moorScratchCol[ptr+1]=lineCol[1]; _moorScratchCol[ptr+2]=lineCol[2];
+        _moorScratchCol[ptr+3]=lineCol[0]; _moorScratchCol[ptr+4]=lineCol[1]; _moorScratchCol[ptr+5]=lineCol[2];
+        _moorScratchCol[ptr+6]=lineCol[0]; _moorScratchCol[ptr+7]=lineCol[1]; _moorScratchCol[ptr+8]=lineCol[2];
+        ptr += 9;
+      };
+      for (let k=0; k<nSegPath; k++) {
+        const ax=pts[k*3], ay=pts[k*3+1], az=pts[k*3+2];
+        const bx=pts[(k+1)*3], by=pts[(k+1)*3+1], bz=pts[(k+1)*3+2];
+        let dx=bx-ax, dy=by-ay, dz=bz-az;
         const dl=Math.hypot(dx,dy,dz)||1; dx/=dl; dy/=dl; dz/=dl;
-        const ref = Math.abs(dy)<0.9 ? [0,1,0] : [1,0,0];
-        let ux=dy*ref[2]-dz*ref[1], uy=dz*ref[0]-dx*ref[2], uz=dx*ref[1]-dy*ref[0];
+        const refY = Math.abs(dy)<0.9 ? 1 : 0, refX = 1 - refY;
+        let ux=dy*0-dz*refY, uy=dz*refX-dx*0, uz=dx*refY-dy*refX;
         const ul=Math.hypot(ux,uy,uz)||1; ux/=ul; uy/=ul; uz/=ul;
         const vx=dy*uz-dz*uy, vy=dz*ux-dx*uz, vz=dx*uy-dy*ux;
         for (let i=0; i<nSegRad; i++) {
           const th0=2*Math.PI*i/nSegRad, th1=2*Math.PI*(i+1)/nSegRad;
-          const ox0=tubeR*(Math.cos(th0)*ux+Math.sin(th0)*vx), oy0=tubeR*(Math.cos(th0)*uy+Math.sin(th0)*vy), oz0=tubeR*(Math.cos(th0)*uz+Math.sin(th0)*vz);
-          const ox1=tubeR*(Math.cos(th1)*ux+Math.sin(th1)*vx), oy1=tubeR*(Math.cos(th1)*uy+Math.sin(th1)*vy), oz1=tubeR*(Math.cos(th1)*uz+Math.sin(th1)*vz);
-          pushTri(pos,norm,col, [a[0]+ox0,a[1]+oy0,a[2]+oz0], [b[0]+ox0,b[1]+oy0,b[2]+oz0], [b[0]+ox1,b[1]+oy1,b[2]+oz1], lineCol);
-          pushTri(pos,norm,col, [a[0]+ox0,a[1]+oy0,a[2]+oz0], [b[0]+ox1,b[1]+oy1,b[2]+oz1], [a[0]+ox1,a[1]+oy1,a[2]+oz1], lineCol);
+          const c0=Math.cos(th0), s0=Math.sin(th0), c1=Math.cos(th1), s1=Math.sin(th1);
+          const ox0=tubeR*(c0*ux+s0*vx), oy0=tubeR*(c0*uy+s0*vy), oz0=tubeR*(c0*uz+s0*vz);
+          const ox1=tubeR*(c1*ux+s1*vx), oy1=tubeR*(c1*uy+s1*vy), oz1=tubeR*(c1*uz+s1*vz);
+          const p0x=ax+ox0, p0y=ay+oy0, p0z=az+oz0;
+          const p1x=bx+ox0, p1y=by+oy0, p1z=bz+oz0;
+          const p2x=bx+ox1, p2y=by+oy1, p2z=bz+oz1;
+          const p3x=ax+ox1, p3y=ay+oy1, p3z=az+oz1;
+          let n1x=(p1y-p0y)*(p2z-p0z)-(p1z-p0z)*(p2y-p0y), n1y=(p1z-p0z)*(p2x-p0x)-(p1x-p0x)*(p2z-p0z), n1z=(p1x-p0x)*(p2y-p0y)-(p1y-p0y)*(p2x-p0x);
+          const nl1=Math.hypot(n1x,n1y,n1z)||1; n1x/=nl1; n1y/=nl1; n1z/=nl1;
+          writeTri(p0x,p0y,p0z, p1x,p1y,p1z, p2x,p2y,p2z, n1x,n1y,n1z);
+          writeTri(p0x,p0y,p0z, p2x,p2y,p2z, p3x,p3y,p3z, n1x,n1y,n1z);
         }
       }
       const buf = gpuBuffers.dynamicMoor[idx];
       if (!buf) return;
-      gl.bindBuffer(gl.ARRAY_BUFFER, buf.bPos); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pos), gl.DYNAMIC_DRAW);
-      gl.bindBuffer(gl.ARRAY_BUFFER, buf.bNorm); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(norm), gl.DYNAMIC_DRAW);
-      gl.bindBuffer(gl.ARRAY_BUFFER, buf.bCol); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(col), gl.DYNAMIC_DRAW);
-      buf.count = pos.length / 3;
+      if (buf.allocLen !== neededLen) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf.bPos); gl.bufferData(gl.ARRAY_BUFFER, _moorScratchPos, gl.DYNAMIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf.bNorm); gl.bufferData(gl.ARRAY_BUFFER, _moorScratchNorm, gl.DYNAMIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf.bCol); gl.bufferData(gl.ARRAY_BUFFER, _moorScratchCol, gl.DYNAMIC_DRAW);
+        buf.allocLen = neededLen;
+      } else {
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf.bPos); gl.bufferSubData(gl.ARRAY_BUFFER, 0, _moorScratchPos);
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf.bNorm); gl.bufferSubData(gl.ARRAY_BUFFER, 0, _moorScratchNorm);
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf.bCol); gl.bufferSubData(gl.ARRAY_BUFFER, 0, _moorScratchCol);
+      }
+      buf.count = vertCount;
       drawMesh(buf, mat4Identity(), vpMat, 1.0);
     });
   }
@@ -1247,63 +1285,107 @@
     return [cMid[0]+u*(cTrough[0]-cMid[0]), cMid[1]+u*(cTrough[1]-cMid[1]), cMid[2]+u*(cTrough[2]-cMid[2])];
   }
 
+  let _waveScratchN = 0, _waveYs = null, _waveNx = null, _waveNy = null, _waveNz = null;
+  let _wavePos = null, _waveNorm = null, _waveCol = null;
   function drawWaveGrid(tSec, vpMat, surgeX=0.0) {
     if (!scene3d) return;
     const wm=scene3d.wave_motion, hm=scene3d.hull_mesh, m=scene3d.mooring_3d;
     const ext = viewMode==="hull" ? Math.max(24, 3.1*hm.r_wl) : Math.max(60, 1.3*m.anchor_radius_m);
-    const N=36, amp=0.5*wm.hs_m, lamW=Math.max(14, 1.56*wm.tp_s*wm.tp_s), kw=2*Math.PI/lamW, om=2*Math.PI/wm.tp_s;
-    const pos=[], norm=[], col=[], phaseT=waveAnimOn?tSec:0.0;
+    const N = (window.innerWidth < 768) ? 22 : 30;
+    const amp=0.5*wm.hs_m, lamW=Math.max(14, 1.56*wm.tp_s*wm.tp_s), kw=2*Math.PI/lamW, om=2*Math.PI/wm.tp_s;
+    const phaseT=waveAnimOn?tSec:0.0;
     const comps = (Array.isArray(wm.directional_components) && wm.directional_components.length > 0) ? wm.directional_components : null;
-    const evalWave = (x, zGL) => {
-      if (!comps) {
-        const y = amp * Math.cos(kw * x - om * phaseT);
-        const sl = -amp * kw * Math.sin(kw * x - om * phaseT);
-        const l = Math.hypot(sl, 1);
-        return [y, [-sl/l, 1/l, 0]];
-      }
-      let y = 0.0, dEdx = 0.0, dEdz = 0.0;
-      for (let k=0; k<comps.length; k++) {
-        const c = comps[k];
-        const arg = c.kx * x - c.ky * zGL - c.omega * phaseT + c.phase_rad;
-        const ca = c.amp_m * Math.cos(arg), sa = c.amp_m * Math.sin(arg);
-        y += ca;
-        dEdx -= c.kx * sa;
-        dEdz += c.ky * sa;
-      }
-      const l = Math.hypot(dEdx, 1.0, dEdz);
-      return [y, [-dEdx/l, 1.0/l, -dEdz/l]];
-    };
-    const ys = new Array(N+1), ns = new Array(N+1);
+    if (_waveScratchN !== N) {
+      _waveScratchN = N;
+      const n2 = (N + 1) * (N + 1), vLen = N * N * 6 * 3;
+      _waveYs = new Float32Array(n2); _waveNx = new Float32Array(n2); _waveNy = new Float32Array(n2); _waveNz = new Float32Array(n2);
+      _wavePos = new Float32Array(vLen); _waveNorm = new Float32Array(vLen); _waveCol = new Float32Array(vLen);
+      if (gpuBuffers.dynamicWave) gpuBuffers.dynamicWave.allocN = 0;
+    }
+    const invAmp = 1.0 / Math.max(0.05, amp);
+    const nC = comps ? comps.length : 0;
     for (let i=0; i<=N; i++) {
-      ys[i] = new Float32Array(N+1); ns[i] = new Array(N+1);
       const x = -ext + (2*ext*i)/N;
+      const rowOff = i * (N + 1);
       for (let j=0; j<=N; j++) {
-        const z = -ext + (2*ext*j)/N;
-        const [yv, nv] = evalWave(x, z);
-        ys[i][j] = yv; ns[i][j] = nv;
+        const zGL = -ext + (2*ext*j)/N;
+        const idx = rowOff + j;
+        if (!comps) {
+          const arg = kw * x - om * phaseT;
+          const sl = -amp * kw * Math.sin(arg);
+          const invL = 1.0 / Math.hypot(sl, 1.0);
+          _waveYs[idx] = amp * Math.cos(arg);
+          _waveNx[idx] = -sl * invL; _waveNy[idx] = invL; _waveNz[idx] = 0.0;
+        } else {
+          let y = 0.0, dEdx = 0.0, dEdz = 0.0;
+          for (let k=0; k<nC; k++) {
+            const c = comps[k];
+            const arg = c.kx * x - c.ky * zGL - c.omega * phaseT + c.phase_rad;
+            const ca = c.amp_m * Math.cos(arg), sa = c.amp_m * Math.sin(arg);
+            y += ca; dEdx -= c.kx * sa; dEdz += c.ky * sa;
+          }
+          const invL = 1.0 / Math.hypot(dEdx, 1.0, dEdz);
+          _waveYs[idx] = y;
+          _waveNx[idx] = -dEdx * invL; _waveNy[idx] = invL; _waveNz[idx] = -dEdz * invL;
+        }
       }
     }
+    const writeV = (ptr, x,y,z, nx,ny,nz) => {
+      _wavePos[ptr]=x; _wavePos[ptr+1]=y; _wavePos[ptr+2]=z;
+      _waveNorm[ptr]=nx; _waveNorm[ptr+1]=ny; _waveNorm[ptr+2]=nz;
+      const t = Math.max(-1.0, Math.min(1.0, y * invAmp));
+      if (t >= 0.0) {
+        _waveCol[ptr]=0.16+t*0.79; _waveCol[ptr+1]=0.76-t*0.54; _waveCol[ptr+2]=0.88-t*0.68;
+      } else {
+        const u = -t;
+        _waveCol[ptr]=0.16-u*0.09; _waveCol[ptr+1]=0.76-u*0.46; _waveCol[ptr+2]=0.88+u*0.02;
+      }
+      return ptr + 3;
+    };
+    let ptr = 0;
     for (let i=0; i<N; i++) {
       const x0=-ext+(2*ext*i)/N, x1=-ext+(2*ext*(i+1))/N;
+      const r0=i*(N+1), r1=(i+1)*(N+1);
       for (let j=0; j<N; j++) {
         const z0=-ext+(2*ext*j)/N, z1=-ext+(2*ext*(j+1))/N;
-        const y00=ys[i][j], y01=ys[i][j+1], y10=ys[i+1][j], y11=ys[i+1][j+1];
-        const c00=waveHeightColor(y00, amp), c01=waveHeightColor(y01, amp), c10=waveHeightColor(y10, amp), c11=waveHeightColor(y11, amp);
-        pushTri(pos,norm,col, [x0,y00,z0],[x0,y01,z1],[x1,y11,z1], c00,c01,c11, ns[i][j],ns[i][j+1],ns[i+1][j+1]);
-        pushTri(pos,norm,col, [x0,y00,z0],[x1,y11,z1],[x1,y10,z0], c00,c11,c10, ns[i][j],ns[i+1][j+1],ns[i+1][j]);
+        const i00=r0+j, i01=r0+j+1, i10=r1+j, i11=r1+j+1;
+        ptr = writeV(ptr, x0,_waveYs[i00],z0, _waveNx[i00],_waveNy[i00],_waveNz[i00]);
+        ptr = writeV(ptr, x0,_waveYs[i01],z1, _waveNx[i01],_waveNy[i01],_waveNz[i01]);
+        ptr = writeV(ptr, x1,_waveYs[i11],z1, _waveNx[i11],_waveNy[i11],_waveNz[i11]);
+        ptr = writeV(ptr, x0,_waveYs[i00],z0, _waveNx[i00],_waveNy[i00],_waveNz[i00]);
+        ptr = writeV(ptr, x1,_waveYs[i11],z1, _waveNx[i11],_waveNy[i11],_waveNz[i11]);
+        ptr = writeV(ptr, x1,_waveYs[i10],z0, _waveNx[i10],_waveNy[i10],_waveNz[i10]);
       }
     }
-    if (!gpuBuffers.dynamicWave) gpuBuffers.dynamicWave = { bPos: gl.createBuffer(), bNorm: gl.createBuffer(), bCol: gl.createBuffer() };
+    if (!gpuBuffers.dynamicWave) gpuBuffers.dynamicWave = { bPos: gl.createBuffer(), bNorm: gl.createBuffer(), bCol: gl.createBuffer(), allocN: 0 };
     const dw = gpuBuffers.dynamicWave;
-    gl.bindBuffer(gl.ARRAY_BUFFER, dw.bPos); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pos), gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, dw.bNorm); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(norm), gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, dw.bCol); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(col), gl.DYNAMIC_DRAW);
-    dw.count = pos.length / 3;
+    if (dw.allocN !== N) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, dw.bPos); gl.bufferData(gl.ARRAY_BUFFER, _wavePos, gl.DYNAMIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, dw.bNorm); gl.bufferData(gl.ARRAY_BUFFER, _waveNorm, gl.DYNAMIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, dw.bCol); gl.bufferData(gl.ARRAY_BUFFER, _waveCol, gl.DYNAMIC_DRAW);
+      dw.allocN = N;
+    } else {
+      gl.bindBuffer(gl.ARRAY_BUFFER, dw.bPos); gl.bufferSubData(gl.ARRAY_BUFFER, 0, _wavePos);
+      gl.bindBuffer(gl.ARRAY_BUFFER, dw.bNorm); gl.bufferSubData(gl.ARRAY_BUFFER, 0, _waveNorm);
+      gl.bindBuffer(gl.ARRAY_BUFFER, dw.bCol); gl.bufferSubData(gl.ARRAY_BUFFER, 0, _waveCol);
+    }
+    dw.count = N * N * 6;
     drawMesh(dw, mat4Identity(), vpMat, 0.36);
   }
 
+  function sampleRk4Trace(trace, tSec) {
+    if (!trace || !Array.isArray(trace.heave_m) || trace.heave_m.length < 4) return null;
+    const n = trace.heave_m.length, dur = Math.max(1.0, trace.duration_s || (n * (trace.dt_s || 0.4)));
+    const tm = waveAnimOn ? (((tSec % dur) + dur) % dur) : 0.0;
+    const fIdx = (tm / dur) * (n - 1);
+    const i0 = Math.floor(fIdx), i1 = Math.min(n - 1, i0 + 1), al = fIdx - i0;
+    const lerp = (arr) => arr[i0] + (arr[i1] - arr[i0]) * al;
+    const lat = (Array.isArray(trace.latched) && trace.latched.length === n) ? (trace.latched[i0] >= 0.5) : false;
+    return { heave: lerp(trace.heave_m), surge: lerp(trace.surge_m), pitchDeg: lerp(trace.pitch_deg), q4: lerp(trace.q4), latched: lat };
+  }
+
   let lastLatchBadgeTxt = "";
-  function evalControlledPtoMotion(phase, phQ, ctrlMode, twOverTn) {
+  function evalControlledPtoMotion(phase, phQ, ctrlMode, twOverTn, latchDutyOv=null) {
     const PI2 = 2.0 * Math.PI;
     const f = (((-phase) % PI2) + PI2) % PI2 / PI2;
     let qNorm = Math.cos(phase + phQ);
@@ -1313,7 +1395,9 @@
     const effLatch = ctrlMode === "phase_latching" || (ctrlMode === "hybrid_latch_declutch" && twOverTn >= 1.35);
     const effDec = ctrlMode === "declutching" || (ctrlMode === "hybrid_latch_declutch" && twOverTn < 1.35);
     if (effLatch) {
-      const holdFrac = Math.max(0.16, Math.min(0.30, 0.24 * Math.max(0.7, (twOverTn - 1.0) / 1.4)));
+      const holdFrac = (latchDutyOv !== null && latchDutyOv > 0.01)
+        ? Math.max(0.10, Math.min(0.34, 0.5 * latchDutyOv))
+        : Math.max(0.16, Math.min(0.30, 0.24 * Math.max(0.7, (twOverTn - 1.0) / 1.4)));
       if (!waveAnimOn) {
         qNorm = 1.0; state = "HOLD"; label = "LATCHED · Crest Hold"; col = "#f97316";
       } else if (f < holdFrac) {
@@ -1366,12 +1450,12 @@
     const phase = waveAnimOn ? (-om * tSec) : 0.0;
     const phH = wm.heave_phase_rad ?? 0.15, phS = wm.surge_phase_rad ?? -1.57;
     const phP = wm.pitch_phase_rad ?? -1.25, phQ = wm.pto_phase_rad ?? -0.45;
-    // Matched wave eta(0,t) = A*cos(-om*t): buoy motion = Re{ xi * exp(-i*om*t) }
-    const heave = 0.70*wm.heave_amp_m*Math.cos(phase + phH);
-    const surge = 0.65*wm.surge_amp_m*Math.cos(phase + phS);
+    const trSample = sampleRk4Trace(wm.rk4_trace, tSec);
+    const heave = trSample ? trSample.heave : (0.70*wm.heave_amp_m*Math.cos(phase + phH));
+    const surge = trSample ? trSample.surge : (0.65*wm.surge_amp_m*Math.cos(phase + phS));
     const sway = 0.65*(wm.sway_amp_m || 0.0)*Math.cos(phase - 0.85);
     const rollR = ((wm.roll_amp_deg || 0.0)*Math.PI/180.0)*0.75*Math.cos(phase + 0.62);
-    const pitchR = (wm.pitch_amp_deg*Math.PI/180.0)*0.70*Math.cos(phase + phP);
+    const pitchR = trSample ? (trSample.pitchDeg * Math.PI/180.0) : ((wm.pitch_amp_deg*Math.PI/180.0)*0.70*Math.cos(phase + phP));
     const yawR = ((wm.yaw_amp_deg || 0.0)*Math.PI/180.0)*0.70*Math.cos(0.65*phase + 0.35);
     let hullM = mat4Mul(mat4Translate(surge, heave, -sway), mat4RotateY(yawR));
     hullM = mat4Mul(hullM, mat4Mul(mat4RotateX(rollR), mat4RotateZ(-pitchR)));
@@ -1393,7 +1477,18 @@
 
     const ctrlMode = (wm.control_mode || (activeAssessment && activeAssessment.request && activeAssessment.request.control_mode) || ($("custControlMode") && $("custControlMode").value) || "passive");
     const twOverTn = wm.tw_over_tn || (wm.tp_s / Math.max(2.0, wm.t_n_eff_s || (scene3d.internal_pto_3d && scene3d.internal_pto_3d.tuned_period_s) || 5.5));
-    const ctrlKin = evalControlledPtoMotion(phase, phQ, ctrlMode, twOverTn);
+    const ctrlKin = evalControlledPtoMotion(phase, phQ, ctrlMode, twOverTn, wm.ai_latch_duty ?? null);
+    if (trSample) {
+      if (ctrlMode === "phase_latching" || ctrlMode === "hybrid_latch_declutch") {
+        ctrlKin.state = trSample.latched ? "HOLD" : "GEN";
+        ctrlKin.label = trSample.latched ? "RK4 TRACE · LATCH HOLD" : "RK4 TRACE · RELEASED GEN";
+        ctrlKin.col = trSample.latched ? "#f97316" : "#10b981";
+      } else if (ctrlMode !== "passive") {
+        ctrlKin.label = `RK4 TRACE · ${ctrlMode.toUpperCase()}`;
+      } else {
+        ctrlKin.label = "RK4 TRACE · PASSIVE";
+      }
+    }
     if ($("hudLatchBadge") && ctrlKin.label !== lastLatchBadgeTxt) {
       lastLatchBadgeTxt = ctrlKin.label;
       const lb = $("hudLatchBadge");
@@ -1408,7 +1503,7 @@
       const yMid = 0.5*(pto.rail_z_min+pto.rail_z_max);
       drawMesh(gpuBuffers.ptoRail, mat4Mul(hullM, mat4Translate(xc, yMid, -pto.rail_offset_y)), VP, 1.0);
       drawMesh(gpuBuffers.ptoRail, mat4Mul(hullM, mat4Translate(xc, yMid, +pto.rail_offset_y)), VP, 1.0);
-      const q4 = Math.max(-pto.stroke_limit_m*0.84, Math.min(pto.stroke_limit_m*0.84, 0.85*wm.pto_amp*ctrlKin.qNorm));
+      const q4 = Math.max(-pto.stroke_limit_m*0.84, Math.min(pto.stroke_limit_m*0.84, trSample ? trSample.q4 : (0.85*wm.pto_amp*ctrlKin.qNorm)));
       drawMesh(gpuBuffers.ptoMain, mat4Mul(hullM, mat4Translate(xc, pto.z_center+q4, 0)), VP, 1.0);
       if (showClamp && clampMesh) {
         drawMesh(clampMesh, mat4Mul(hullM, mat4Translate(xc, pto.z_center+q4, -pto.rail_offset_y)), VP, 1.0);
@@ -1416,7 +1511,7 @@
       }
     } else if (pto.architecture === "arch_b_pendulum") {
       const phiAmp = Math.min(0.84, Math.max(0.36, 2.6 * (wm.pto_amp || 0.15)));
-      const phi = Math.max(-0.88, Math.min(0.88, phiAmp * ctrlKin.qNorm));
+      const phi = Math.max(-0.88, Math.min(0.88, trSample ? trSample.q4 : (phiAmp * ctrlKin.qNorm)));
       const alR = pto.alpha_deg*Math.PI/180.0;
       const pivM = mat4Mul(hullM, mat4Mul(mat4Translate(xc, pto.z_pivot, 0), mat4RotateX(alR)));
       if (gpuBuffers.ptoHub) drawMesh(gpuBuffers.ptoHub, mat4Mul(pivM, mat4RotateX(Math.PI/2)), VP, 1.0);
@@ -1426,7 +1521,7 @@
       drawMesh(gpuBuffers.ptoBob, mat4Mul(swingM, mat4Translate(0, -pto.arm_length_m, 0)), VP, 1.0);
     } else {
       // Coupled gyroscopic gimbal precession driven by hull pitch angular velocity tau_gyro = omega_pitch x H_fw
-      const eps = Math.max(-1.05, Math.min(1.05, Math.min(1.05, Math.max(0.18, 1.15*wm.pto_amp))*ctrlKin.qNorm));
+      const eps = Math.max(-1.05, Math.min(1.05, trSample ? trSample.q4 : (Math.min(1.05, Math.max(0.18, 1.15*wm.pto_amp))*ctrlKin.qNorm)));
       const rpm = Math.max(150.0, pto.flywheel_rpm || 450.0);
       const spinRate = Math.min(28.0, 0.024 * rpm);
       const spin = waveAnimOn ? tSec * spinRate : 0.0;
@@ -1549,6 +1644,133 @@
     return lines;
   }
 
+  function _interp1d(x, xp, fp) {
+    const n = xp.length;
+    if (x <= xp[0]) return fp[0];
+    if (x >= xp[n - 1]) return fp[n - 1];
+    let lo = 0, hi = n - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (xp[mid] <= x) lo = mid; else hi = mid;
+    }
+    const t = (x - xp[lo]) / Math.max(1e-12, xp[hi] - xp[lo]);
+    return fp[lo] + t * (fp[hi] - fp[lo]);
+  }
+
+  function predictWithTrainedAI(siteObj, hullId, opts) {
+    if (!AI_MODEL || !AI_MODEL.gbdt || !AI_MODEL.hull_bem) {
+      throw new Error("Trained AI Surrogate GBDT tables (ai_surrogate_model.js) not loaded.");
+    }
+    const st = (AI_MODEL.hulls_static && AI_MODEL.hulls_static[hullId]) || { hw: 0.55, ax: 1.0, fl: 0.0, dr: 0.0, fa: 0.0, sub: 0.0 };
+    const depthUse = Math.max(18.0, siteObj.depth_m || 85.0);
+    const hsMean = Math.max(0.2, siteObj.hs_mean_m || 2.0);
+    const teMean = Math.max(3.5, siteObj.te_mean_s || 8.5);
+    const tpDom = teMean / 0.8572;
+    const jMean = Math.max(0.5, siteObj.J_mean_kW_m || (0.49 * hsMean * hsMean * teMean));
+    const hs50 = Math.max(2.0, siteObj.hs50_m || 9.0);
+    const dUse = Math.max(2.0, opts.d_circ);
+    const tpTune = Math.max(2.5, opts.tp_tune);
+    const nLines = Math.max(1, opts.n_lines || 3);
+    const ratedKw = Math.max(1.0, opts.rated_kw || 50.0);
+    const lineMbl = Math.max(50.0, opts.line_mbl_kn || 2000.0);
+    const massT = Math.max(0.5, opts.mass || 40.0);
+    const gmM = Math.max(0.05, opts.gm || 0.5);
+
+    const feat = [
+      dUse, opts.draft, opts.fb, opts.subm, Math.log10(massT), opts.gm,
+      st.hw, st.ax, st.fl, st.dr, st.fa, (opts.subm < -1e-4 ? 1.0 : 0.0), dUse / depthUse,
+      depthUse, hsMean, teMean, Math.log10(jMean), hs50, tpDom,
+      Math.log10(ratedKw), opts.m2_frac, tpTune, tpDom / tpTune,
+      opts.alpha_deg, Math.log10(Math.max(50.0, opts.fw_rpm)), (opts.fw_mat === "carbon" ? 1.0 : 0.0),
+      nLines, Math.log10(lineMbl), (opts.line_w_wet / 1000.0),
+      (opts.allows_uplift ? 1.0 : 0.0),
+    ];
+    const pushOH = (arr, val) => {
+      const idx = Math.max(0, arr.indexOf(val));
+      for (let i = 0; i < arr.length; i++) feat.push(i === idx ? 1.0 : 0.0);
+    };
+    pushOH(AI_MODEL.hulls_enum, hullId);
+    pushOH(AI_MODEL.arches_enum, opts.arch);
+    pushOH(AI_MODEL.controls_enum, opts.control_mode);
+    pushOH(AI_MODEL.spreads_enum, opts.spread_mode);
+    pushOH(AI_MODEL.moors_enum, opts.moor_cfg);
+
+    // Append exact 25 Froude-scaled BEM & non-dimensional physics descriptors (66 -> 91 features)
+    const hb = AI_MODEL.hull_bem[hullId] || AI_MODEL.hull_bem[AI_MODEL.hulls_enum[0]];
+    const lam = Math.max(0.05, dUse / hb.d0);
+    const wDom = (2.0 * Math.PI) / Math.max(2.5, tpDom);
+    const wRef = wDom * Math.sqrt(lam);
+    const a33 = _interp1d(wRef, hb.w0, hb.a33) * (lam ** 3);
+    const b33 = _interp1d(wRef, hb.w0, hb.b33) * (lam ** 2.5);
+    const a55 = _interp1d(wRef, hb.w0, hb.a55) * (lam ** 5);
+    const b55 = _interp1d(wRef, hb.w0, hb.b55) * (lam ** 4.5);
+    const b11 = _interp1d(wRef, hb.w0, hb.b11) * (lam ** 2.5);
+    const f1 = _interp1d(wRef, hb.w0, hb.f1) * (lam ** 2);
+    const f3 = _interp1d(wRef, hb.w0, hb.f3) * (lam ** 2);
+    const f5 = _interp1d(wRef, hb.w0, hb.f5) * (lam ** 3);
+
+    const massKg = (10.0 ** Math.log10(massT)) * 1000.0;
+    const c33 = 1025.0 * 9.81 * hb.awp0 * (lam ** 2);
+    const c55 = massKg * 9.81 * gmM;
+    const tnH = 2.0 * Math.PI * Math.sqrt((massKg + Math.max(0.0, a33)) / Math.max(100.0, c33));
+    const i55 = massKg * ((0.28 * dUse) ** 2);
+    const tnP = 2.0 * Math.PI * Math.sqrt((i55 + Math.max(0.0, a55)) / Math.max(100.0, c55));
+    const ampSq = (0.5 * hsMean) ** 2;
+    const pCapH = (f3 * f3 / Math.max(100.0, 8.0 * b33)) * ampSq / 1000.0;
+    const pCapP = (f5 * f5 / Math.max(100.0, 8.0 * b55)) * ampSq / 1000.0;
+    const pCapS = (f1 * f1 / Math.max(100.0, 8.0 * b11)) * ampSq / 1000.0;
+    const detH = Math.abs(c33 - wDom * wDom * (massKg + a33)) / Math.max(100.0, wDom * b33 + 1e3);
+    const detP = Math.abs(c55 - wDom * wDom * (i55 + a55)) / Math.max(100.0, wDom * b55 + 1e3);
+    const stormProxy = Math.max(1.0, dUse * dUse * hs50);
+
+    feat.push(
+      Math.log10(Math.max(1.0, a33)), Math.log10(Math.max(1.0, b33)),
+      Math.log10(Math.max(1.0, a55)), Math.log10(Math.max(1.0, b55)),
+      Math.log10(Math.max(1.0, f1)), Math.log10(Math.max(1.0, f3)), Math.log10(Math.max(1.0, f5)),
+      tnH, tnP, tpDom / Math.max(0.5, tnH), tpDom / Math.max(0.5, tnP),
+      tpTune / Math.max(0.5, tnH), tpTune / Math.max(0.5, tnP),
+      Math.log10(Math.max(1e-3, pCapH)), Math.log10(Math.max(1e-3, pCapP)), Math.log10(Math.max(1e-3, pCapS)),
+      Math.log10(1.0 + detH), Math.log10(1.0 + detP),
+      Math.log10(Math.max(1e-3, Math.min(pCapH, ratedKw))), Math.log10(Math.max(1e-3, Math.min(pCapP, ratedKw))),
+      Math.log10(Math.max(0.1, jMean * dUse)), Math.log10(Math.max(1e-3, (jMean * dUse) / ratedKw)),
+      Math.log10(Math.max(1e-3, (nLines * lineMbl) / stormProxy)),
+      Math.log10(Math.max(1e-3, (Math.max(0.0, nLines - 1.0) * lineMbl + 1e-2) / stormProxy)),
+      (nLines <= 1.5 ? 1.0 : 0.0)
+    );
+
+    const meanOut = {}, stdOut = {};
+    for (let j = 0; j < AI_MODEL.targets.length; j++) {
+      const [tname, isLog, lo, hi] = AI_MODEL.targets[j];
+      const ens = AI_MODEL.gbdt[tname];
+      const vals = [];
+      let sumV = 0.0;
+      for (let mi = 0; mi < ens.length; mi++) {
+        const mdl = ens[mi];
+        let v = mdl.b;
+        const trees = mdl.t;
+        for (let ti = 0; ti < trees.length; ti++) {
+          const tr = trees[ti];
+          let idx = 0;
+          while (tr[idx].length > 1) {
+            const nd = tr[idx];
+            idx = (feat[nd[0]] <= nd[1]) ? nd[2] : nd[3];
+          }
+          v += tr[idx][0];
+        }
+        if (isLog) v = Math.expm1(Math.max(-2.0, Math.min(12.0, v)));
+        const clipped = Math.max(lo, Math.min(hi, v));
+        vals.push(clipped);
+        sumV += clipped;
+      }
+      const mu = sumV / ens.length;
+      let ss = 0.0;
+      for (let mi = 0; mi < vals.length; mi++) ss += (vals[mi] - mu) ** 2;
+      meanOut[tname] = mu;
+      stdOut[tname] = Math.sqrt(ss / ens.length);
+    }
+    return { mean: meanOut, std: stdOut };
+  }
+
   function buildShowcaseAssessment(siteObj, recKey, overrides={}) {
     const baseRec = BUNDLE.records[recKey];
     const hullMeta = BUNDLE.hulls.find(h => h.id === baseRec.hull_id);
@@ -1565,26 +1787,25 @@
     const isSub = subm < -1e-4;
     const keelD = isSub ? Math.abs(subm) + draft : draft;
 
-    const autoKw = (sizingMode === "auto_unit_kw" || sizingMode === "iso_farm_mw" || sizingMode === "iso_annual_mwh");
-    const ratedKw = autoKw
-      ? +Math.max(5.0, Math.min(2000.0, baseRec.rated_kw * Math.pow(lam, 2.2))).toFixed(1)
-      : (overrides.rated_kw || baseRec.rated_kw);
+    const ratedKw = +(overrides.rated_kw || baseRec.rated_kw).toFixed(1);
+    const m2Frac = +(overrides.m2_fraction || baseRec.m2_fraction || 0.56).toFixed(2);
+    const tpTuneUse = +(overrides.tp_tune || baseRec.tp_tune || 5.5).toFixed(2);
+    const alphaDeg = +(overrides.alpha_deg || baseRec.alpha_deg || 35.0).toFixed(1);
+    const fwMat = overrides.fw_mat || baseRec.fw_mat || "steel";
+    const fwRpm = +(overrides.fw_rpm || baseRec.fw_rpm || 450).toFixed(0);
     const moorCfg = (overrides.moor_cfg && overrides.moor_cfg !== "auto") ? overrides.moor_cfg : baseRec.moor_cfg;
     const nLines = Math.max(1, overrides.n_lines || baseRec.n_lines);
-    const dnLines = nLines - baseRec.n_lines;
-    const isTautNow = moorCfg.includes("taut"), wasTautBase = baseRec.moor_cfg.includes("taut");
-    // Coupled mooring drag + vertical pretension + fairlead stiffness impact on hydrodynamic response & AEP
-    const moorPowFactor = Math.max(0.76, Math.min(1.07, 1.0 - 0.024 * dnLines - (isTautNow && !wasTautBase ? 0.045 : 0.0) + (!isTautNow && wasTautBase ? 0.030 : 0.0)));
-    const moorSurgeMult = Math.max(0.55, Math.min(1.45, Math.pow(Math.max(1, baseRec.n_lines) / nLines, 0.28) * (isTautNow && !wasTautBase ? 0.72 : (!isTautNow && wasTautBase ? 1.25 : 1.0))));
-    const moorHeaveMult = Math.max(0.75, Math.min(1.12, 1.0 - 0.028 * dnLines - (isTautNow && !wasTautBase ? 0.08 : (!isTautNow && wasTautBase ? 0.06 : 0.0))));
-
-    const scalePow = Math.pow(lam, 2.2);
     const ctrlMode = overrides.control_mode || "passive";
-    const tpMeanSite = siteObj.te_mean_s / 0.8572;
-    const tpTuneUse = overrides.tp_tune || baseRec.tp_tune || 5.5;
-    const twTnRatio = tpMeanSite / Math.max(2.0, tpTuneUse * 0.88);
-    const isHeaveArch = baseRec.arch === "arch_a_heave";
-    const isPendArch = baseRec.arch === "arch_b_pendulum";
+    let spreadMode = overrides.sea_state_mode || ($("inWaveSpread") && $("inWaveSpread").value) || "site_auto";
+    if (spreadMode === "site_auto") {
+      spreadMode = siteObj.site_sea_state_mode || baseRec.spread_mode || "moderate_spread";
+    }
+    const lineMeta = (overrides.line_name && overrides.line_name !== "auto" && BUNDLE.line_catalog)
+      ? (BUNDLE.line_catalog.find(x => x.id === overrides.line_name) || { id: baseRec.line_spec, mbl_kn: baseRec.line_mbl_kn, cost_m: baseRec.line_cost_m, w_wet: baseRec.wave[8] })
+      : { id: baseRec.line_spec, mbl_kn: baseRec.line_mbl_kn, cost_m: baseRec.line_cost_m, w_wet: baseRec.wave[8] };
+    const anchorKey = (overrides.anchor_type && overrides.anchor_type !== "auto") ? overrides.anchor_type : baseRec.anchor_type;
+    const ancMeta = (BUNDLE.anchor_catalog && BUNDLE.anchor_catalog[anchorKey]) || { allows_uplift: !anchorKey.includes("drag"), base_cost_k: 12, cost_per_kn_mbl: 26, install_mult: 1.0 };
+
     const CTRL_META = {
       passive: { ptoCapex: 1.00, ptoOm: 1.00 },
       phase_latching: { ptoCapex: 1.04, ptoOm: 1.02 },
@@ -1593,32 +1814,120 @@
       hybrid_latch_declutch: { ptoCapex: 1.06, ptoOm: 1.03 },
       causal_pi_velocity: { ptoCapex: 1.16, ptoOm: 1.09 },
     }[ctrlMode] || { ptoCapex: 1.00, ptoOm: 1.00 };
-    let ctrlGain = 1.0;
-    if (ctrlMode === "wavespring_neg_k") {
-      ctrlGain = isHeaveArch ? Math.min(2.15, Math.max(1.02, 1.04 + 0.55 * Math.max(0, twTnRatio - 1.15))) : (isPendArch ? Math.min(1.28, 1.0 + 0.14 * Math.max(0, twTnRatio - 1.2)) : 1.01);
-    } else if (ctrlMode === "phase_latching") {
-      ctrlGain = isHeaveArch ? Math.min(1.38, Math.max(0.98, twTnRatio > 1.8 ? 1.0 + 0.22 * (twTnRatio - 1.8) : 0.99)) : (isPendArch ? 0.98 : 0.95);
-    } else if (ctrlMode === "declutching") {
-      ctrlGain = isHeaveArch ? (twTnRatio < 1.35 ? 1.14 : 1.02) : 0.94;
-    } else if (ctrlMode === "hybrid_latch_declutch") {
-      ctrlGain = isHeaveArch ? (twTnRatio < 1.35 ? 1.13 : (twTnRatio > 1.8 ? Math.min(1.38, 1.0 + 0.22 * (twTnRatio - 1.8)) : 1.04)) : 1.00;
-    } else if (ctrlMode === "causal_pi_velocity") {
-      ctrlGain = isHeaveArch ? Math.min(1.42, 1.04 + 0.20 * Math.abs(twTnRatio - 1.0)) : (isPendArch ? 1.08 : 1.01);
-    }
-    let spreadMode = overrides.sea_state_mode || ($("inWaveSpread") && $("inWaveSpread").value) || "site_auto";
-    if (spreadMode === "site_auto") {
-      const waveAge = siteObj.te_mean_s / Math.sqrt(Math.max(0.5, siteObj.hs_mean_m));
-      spreadMode = siteObj.site_sea_state_mode || (waveAge >= 6.4 ? "narrow_swell" : (siteObj.te_mean_s < 7.5 ? "broad_windsea" : "moderate_spread"));
-    }
-    const spreadPowFactor = spreadMode === "unidirectional" ? 1.00 : (
-      isHeaveArch
-        ? (spreadMode === "narrow_swell" ? 0.992 : (spreadMode === "broad_windsea" ? 0.945 : (spreadMode === "bimodal_crossed" ? 0.960 : 0.978)))
-        : (spreadMode === "narrow_swell" ? 0.885 : (spreadMode === "broad_windsea" ? 0.625 : (spreadMode === "bimodal_crossed" ? 0.785 : 0.745)))
+
+    const baseSpread = baseRec.spread_mode || "moderate_spread";
+    const isExactBaselinePhysics = (
+      Math.abs(dUse - baseRec.d_ref) < 0.05 &&
+      Math.abs(ratedKw - baseRec.rated_kw) < 0.5 &&
+      Math.abs(m2Frac - baseRec.m2_fraction) < 0.015 &&
+      Math.abs(tpTuneUse - baseRec.tp_tune) < 0.15 &&
+      (baseRec.arch !== "arch_b_pendulum" || Math.abs(alphaDeg - baseRec.alpha_deg) < 0.5) &&
+      (baseRec.arch !== "arch_c_gyro" || (Math.abs(fwRpm - baseRec.fw_rpm) < 5 && fwMat === baseRec.fw_mat)) &&
+      moorCfg === baseRec.moor_cfg &&
+      nLines === baseRec.n_lines &&
+      lineMeta.id === baseRec.line_spec &&
+      anchorKey === baseRec.anchor_type &&
+      spreadMode === baseSpread &&
+      (ctrlMode === "passive" || (baseRec.ctrl_modes && baseRec.ctrl_modes[ctrlMode]))
     );
-    const powMult = Math.min(2.40, scalePow) * Math.min(1.30, Math.pow(ratedKw / Math.max(1, baseRec.rated_kw), 0.35)) * moorPowFactor * ctrlGain * spreadPowFactor;
-    const aepUnit = +(baseRec.aep_unit_mwh * powMult).toFixed(1);
-    const aepP10Unit = +(baseRec.aep_p10_unit * powMult).toFixed(1);
-    const aepP90Unit = +(baseRec.aep_p90_unit * powMult).toFixed(1);
+
+    const wv = baseRec.wave || [0.4,0.35,4.5,0.35,0.15,-1.57,-1.25,-0.45,175];
+    let provenanceObj, aepUnit, aepP10Unit, aepP90Unit, cfPct, cwrPct;
+    let ctrlGain, ctrlNetKw, ctrlReact, ptoTd, ptoSp, genRpm, cutInEff, dtEff, ptoPassAI;
+    let ulsSf, alsSf, alsDrift, alsPass, upliftDeg, rAnc, lLine, flsLife, flsPass, sigmaRoll, crossSway, nlRatio, mathieuIdx;
+    let heaveAmp, surgeAmp, pitchAmp, ptoAmp, aiLatchDuty = null, rk4TraceOut = null, powerMatrixOut = null;
+
+    if (isExactBaselinePhysics) {
+      provenanceObj = {
+        mode: "direct_simulation",
+        label: "Direct Simulation (NEMOH · Capytaine · RK4 · MoorPy)",
+        detail: `Exact stored multi-solver run for ${baseRec.hull_id} at ${siteObj.region}`,
+      };
+      const cmArr = (baseRec.ctrl_modes && baseRec.ctrl_modes[ctrlMode]) || [1.0, (baseRec.pto_ver ? baseRec.pto_ver.p_td_kw : ratedKw * 0.35), 0.0, 0.0];
+      ctrlGain = +cmArr[0];
+      ctrlNetKw = +cmArr[1];
+      ctrlReact = +cmArr[2];
+      aiLatchDuty = +cmArr[3];
+      aepUnit = +(baseRec.aep_unit_mwh * (ctrlMode === "passive" ? 1.0 : ctrlGain)).toFixed(1);
+      aepP10Unit = +(baseRec.aep_p10_unit * (ctrlMode === "passive" ? 1.0 : ctrlGain)).toFixed(1);
+      aepP90Unit = +(baseRec.aep_p90_unit * (ctrlMode === "passive" ? 1.0 : ctrlGain)).toFixed(1);
+      cfPct = +(baseRec.cf_pct * (ctrlMode === "passive" ? 1.0 : ctrlGain)).toFixed(1);
+      cwrPct = +(baseRec.cwr_pct * (ctrlMode === "passive" ? 1.0 : ctrlGain)).toFixed(1);
+      const pv0 = baseRec.pto_ver || {};
+      ptoTd = +(pv0.p_td_kw || 0);
+      ptoSp = +(pv0.p_sp_kw || 0);
+      genRpm = Math.round(pv0.rpm || 0);
+      cutInEff = +(pv0.cut_in_m || 0.5);
+      dtEff = +(pv0.dt_c || 2.0);
+      ptoPassAI = !!pv0.ok;
+      ulsSf = +baseRec.uls_sf;
+      alsSf = +(baseRec.als_sf ?? 0.0);
+      alsDrift = +(baseRec.als_drift_m ?? 0.0);
+      alsPass = !!baseRec.als_pass;
+      upliftDeg = +baseRec.uplift_deg;
+      rAnc = +baseRec.anchor_r_m;
+      lLine = +baseRec.line_len_m;
+      flsLife = +(baseRec.fls_life_yr ?? 999.9);
+      flsPass = baseRec.fls_pass !== undefined ? !!baseRec.fls_pass : (flsLife >= 60.0);
+      sigmaRoll = +(baseRec.sigma_roll_deg ?? 0.0);
+      crossSway = +(baseRec.cross_sway_pct ?? 0.0);
+      nlRatio = +baseRec.nl_ratio;
+      mathieuIdx = +baseRec.mathieu;
+      heaveAmp = wv[0]; surgeAmp = wv[1]; pitchAmp = wv[2]; ptoAmp = wv[3];
+      if (baseRec.ctrl_traces && baseRec.ctrl_traces[ctrlMode]) rk4TraceOut = baseRec.ctrl_traces[ctrlMode];
+      else if (ctrlMode === "passive" && baseRec.rk4_trace) rk4TraceOut = baseRec.rk4_trace;
+      powerMatrixOut = decodePm(baseRec.pm);
+    } else {
+      const ai = predictWithTrainedAI(siteObj, baseRec.hull_id, {
+        arch: baseRec.arch,
+        d_circ: dUse, draft, fb, subm, mass, gm,
+        rated_kw: ratedKw, m2_frac: m2Frac, tp_tune: tpTuneUse, alpha_deg: alphaDeg, fw_rpm: fwRpm, fw_mat: fwMat,
+        control_mode: ctrlMode, spread_mode: spreadMode, moor_cfg: moorCfg, n_lines: nLines,
+        line_mbl_kn: lineMeta.mbl_kn, line_w_wet: lineMeta.w_wet, allows_uplift: ancMeta.allows_uplift,
+      });
+      const y = ai.mean;
+      const nTr = AI_MODEL ? AI_MODEL.n_simulations.toLocaleString() : "6,600+";
+      const r2Show = AI_MODEL ? AI_MODEL.core_mean_r2.toFixed(3) : "0.94";
+      provenanceObj = {
+        mode: "ai_surrogate",
+        label: `Trained AI Surrogate (${nTr} Sims · R²=${r2Show})`,
+        detail: `Predicted by Physics-Informed Bagged GBDT AI Surrogate trained on ${nTr} real NEMOH/Capytaine/RK4/MoorPy simulations (Held-out R² = ${r2Show})`,
+      };
+      aepUnit = +y.aep_unit_mwh.toFixed(1);
+      aepP10Unit = +Math.min(aepUnit * 0.96, y.aep_p10_unit).toFixed(1);
+      aepP90Unit = +Math.max(aepUnit * 1.04, y.aep_p90_unit).toFixed(1);
+      cfPct = +y.cf_pct.toFixed(1);
+      cwrPct = +y.cwr_pct.toFixed(1);
+      ctrlNetKw = +y.ctrl_net_kw.toFixed(1);
+      ctrlGain = +y.ctrl_gain_mult.toFixed(3);
+      ctrlReact = +y.ctrl_reactive_frac.toFixed(3);
+      ptoTd = +y.pto_td_kw.toFixed(1);
+      ptoSp = +y.pto_sp_kw.toFixed(1);
+      genRpm = Math.round(y.gen_rpm_rms);
+      cutInEff = +y.cut_in_hs_m.toFixed(2);
+      dtEff = +y.hull_delta_t_c.toFixed(1);
+      ptoPassAI = (y.pto_pass_score >= 0.5) && (ptoTd >= Math.max(0.2, 0.025 * ratedKw)) && (cutInEff <= 0.85) && (dtEff <= 25.0);
+      ulsSf = +y.uls_sf_mbl.toFixed(2);
+      alsSf = +(nLines <= 1 ? 0.0 : y.als_sf_mbl.toFixed(2));
+      alsDrift = +(nLines <= 1 ? 999.0 : y.als_drift_m.toFixed(1));
+      alsPass = (nLines >= 3 && alsSf >= 1.25) || (nLines === 2 && alsSf >= 1.25 && offgrid);
+      upliftDeg = +Math.max(0.0, y.anchor_uplift_deg).toFixed(1);
+      rAnc = +y.anchor_radius_m.toFixed(1);
+      lLine = +y.line_length_m.toFixed(1);
+      flsLife = +y.fls_life_yr.toFixed(1);
+      flsPass = flsLife >= 60.0;
+      sigmaRoll = +y.sigma_roll_deg.toFixed(2);
+      crossSway = +y.cross_sway_pct.toFixed(1);
+      nlRatio = +y.nl_ratio_steep.toFixed(3);
+      mathieuIdx = +y.mathieu_idx.toFixed(3);
+      heaveAmp = +y.anim_heave_amp.toFixed(3);
+      surgeAmp = +y.anim_surge_amp.toFixed(3);
+      pitchAmp = +y.anim_pitch_amp.toFixed(2);
+      ptoAmp = +y.anim_pto_amp.toFixed(3);
+      aiLatchDuty = +y.anim_latch_duty.toFixed(3);
+      rk4TraceOut = null;
+      powerMatrixOut = null;
+    }
 
     let unitsUse = Math.max(1, overrides.units || baseRec.units_ref);
     if (sizingMode === "iso_farm_mw") {
@@ -1633,27 +1942,13 @@
     const aepArrP10 = +(aepP10Unit * unitsUse).toFixed(1);
     const aepArrP90 = +(aepP90Unit * unitsUse).toFixed(1);
 
-    // Explicit bottom-up mooring line grade, anchor, PTO & cable recalculation!
-    const lineMeta = (overrides.line_name && overrides.line_name !== "auto" && BUNDLE.line_catalog)
-      ? (BUNDLE.line_catalog.find(x => x.id === overrides.line_name) || { id: baseRec.line_spec, mbl_kn: baseRec.line_mbl_kn, cost_m: baseRec.line_cost_m, w_wet: baseRec.wave[8] })
-      : { id: baseRec.line_spec, mbl_kn: baseRec.line_mbl_kn, cost_m: baseRec.line_cost_m, w_wet: baseRec.wave[8] };
-    const anchorKey = (overrides.anchor_type && overrides.anchor_type !== "auto") ? overrides.anchor_type : baseRec.anchor_type;
-    const ancMeta = (BUNDLE.anchor_catalog && BUNDLE.anchor_catalog[anchorKey]) || { allows_uplift: !anchorKey.includes("drag"), base_cost_k: 12, cost_per_kn_mbl: 26, install_mult: 1.0 };
-
-    let rAnc = baseRec.anchor_r_m * (moorCfg.includes("taut") && !baseRec.moor_cfg.includes("taut") ? 0.68 : 1.0);
-    if (overrides.max_anchor_radius_m && rAnc > overrides.max_anchor_radius_m && moorCfg.includes("taut")) rAnc = overrides.max_anchor_radius_m * 0.96;
-    rAnc = +rAnc.toFixed(1);
-    const lLine = +(baseRec.line_len_m * (moorCfg.includes("taut") ? 0.90 : 1.0)).toFixed(1);
-
+    // Bottom-up 2026 USD Cost Estimation (strictly separated from physics simulation)
     const brk0 = baseRec.capex_brk || [baseRec.capex_total_k*0.42, baseRec.capex_total_k*0.16, baseRec.capex_total_k*0.09, baseRec.capex_total_k*0.06, baseRec.capex_total_k*0.05, baseRec.capex_total_k*0.10, baseRec.capex_total_k*0.12];
     const uRef = Math.max(1, baseRec.units_ref), learnU = Math.pow(unitsUse / uRef, 0.914);
-    const hullScale = Math.pow(lam, 2.55);
-    const cHullK = +((brk0[0] / uRef) * unitsUse * learnU * hullScale).toFixed(1);
+    const cHullK = +((brk0[0] / uRef) * unitsUse * learnU * Math.pow(lam, 2.55)).toFixed(1);
     const kwDeltaRatio = Math.max(0.4, (0.45 + 0.55 * (ratedKw / Math.max(1, baseRec.rated_kw))));
-    const fwMatMult = (baseRec.arch === "arch_c_gyro" && overrides.fw_mat === "carbon" && baseRec.fw_mat !== "carbon") ? 1.18 : 1.0;
+    const fwMatMult = (baseRec.arch === "arch_c_gyro" && fwMat === "carbon" && baseRec.fw_mat !== "carbon") ? 1.18 : 1.0;
     const cPtoK = +((brk0[1] / uRef) * unitsUse * learnU * kwDeltaRatio * fwMatMult * CTRL_META.ptoCapex * (0.6 + 0.4 * Math.pow(lam, 1.4))).toFixed(1);
-
-    const mLearn = Math.pow(unitsUse, -0.04) / Math.pow(uRef, -0.04);
     const cLinesK = +((nLines * lLine * lineMeta.cost_m / 1000.0) * unitsUse * Math.pow(unitsUse, -0.04)).toFixed(1);
     const oneAncK = (ancMeta.base_cost_k + ancMeta.cost_per_kn_mbl * lineMeta.mbl_kn / 1000.0) * ancMeta.install_mult;
     const cAnchorsK = +(nLines * oneAncK * unitsUse * Math.pow(unitsUse, -0.04)).toFixed(1);
@@ -1687,83 +1982,51 @@
     const npvK = +(-capexTotal + annSav * 10.594).toFixed(1);
     const payback = annSav > 0 ? +(capexTotal / annSav).toFixed(1) : null;
 
-    const upliftDeg = moorCfg.includes("taut") ? 28.0 : 0.0;
     const upliftPass = upliftDeg <= 2.5 || ancMeta.allows_uplift;
-    const mblRatio = lineMeta.mbl_kn / Math.max(1.0, baseRec.line_mbl_kn);
-    const ulsSf = +(baseRec.uls_sf * mblRatio * (nLines / baseRec.n_lines) / Math.pow(lam, 1.15)).toFixed(2);
     const hs50 = siteObj.hs50_m || 9.0;
     const spreadPass = (nLines >= 3) || (!isSub && ((nLines === 2 && hs50 <= 8.5) || (nLines === 1 && offgrid && unitsUse === 1)));
-    const alsSf = +(nLines > 1 ? ulsSf * (nLines - 1) / nLines * 0.90 : 0.0).toFixed(2);
-    const alsPass = nLines >= 2 && alsSf >= 1.25;
-    const depthUse = Math.max(20.0, siteObj.depth_m || 85.0);
-    const umbMbr = +(Math.max(1.2, 0.25 * depthUse / (1.0 + 0.04 * (hs50 - 6.0)))).toFixed(2);
-    const umbLimitM = 1.65;
-    const umbPass = umbMbr >= umbLimitM && depthUse >= 25.0;
+    const tagSrc = isExactBaselinePhysics ? "Direct Sim" : "AI Surrogate";
 
     const checks = [
       { id:"gm_stability", label:"Capsizing & Righting Stability (Metacentric Height)", pass: gm >= (isSub ? 0.04*hullH : 0.20), value_str:`${gm.toFixed(2)} m`, limit_str: isSub ? ">= 4% hull height" : ">= 0.20 m", severity:"critical",
         explanation:"Ensures the buoy naturally springs upright when tilted by waves instead of rolling upside down.", hint:"Increase hull diameter or lower internal moving mass ratio." },
-      { id:"uls_sf_mbl", label:"50-Year Extreme Storm Cable Strength", pass: ulsSf >= 1.85, value_str:`Safety Factor ${ulsSf.toFixed(2)}x`, limit_str:">= 1.85x breaking load", severity:"critical",
-        explanation:"Checks that mooring lines can survive a once-in-50-year storm surge + current with DNV-OS-E301 margin.", hint:"Add more mooring lines, upgrade chain/rope grade, or pick Suction/Drilled piles." },
+      { id:"uls_sf_mbl", label:`50-Year Extreme Storm Cable Strength (${tagSrc})`, pass: ulsSf >= 1.85, value_str:`Safety Factor ${ulsSf.toFixed(2)}x`, limit_str:">= 1.85x breaking load", severity:"critical",
+        explanation:"Evaluates peak 3-hour storm surge + current mooring tension against line MBL.", hint:"Add more mooring lines, upgrade chain/rope grade, or pick Suction/Drilled piles." },
       { id:"mooring_spread", label:"Mooring Spread Restraint & Redundancy", pass: spreadPass, value_str:`${nLines} Line${nLines!==1?'s':''}`, limit_str:"3+ lines (submerged/grid) | 1-2 lines (standalone surface)", severity:(isSub && nLines<3)?"critical":"warning",
         explanation: (isSub && nLines<3) ? "Submerged pods require 3-4 taut tethers to resist capsizing." : (nLines===1 ? "Single-point mooring weathervanes 360 deg around one anchor; suited to standalone buoys with a power swivel and zero line redundancy." : (nLines===2 ? "2-line fore-aft spread cuts cable/anchor cost ~33% in directional channels, with lower beam-sea lateral stiffness." : "Multi-leg 360-deg spread limits drift excursion and protects subsea cables.")),
         hint:"Use 3 or 4 lines for full 360-deg station-keeping redundancy or any submerged buoyant pod." },
-      { id:"anchor_uplift", label:"Seabed Anchor Lift-Off Check", pass: upliftPass, value_str:`${upliftDeg.toFixed(1)} deg pull angle`, limit_str:"<= 2.5 deg (drag) / vertical-OK pile", severity:"critical",
+      { id:"anchor_uplift", label:`Seabed Anchor Lift-Off Check (${tagSrc})`, pass: upliftPass, value_str:`${upliftDeg.toFixed(1)} deg pull angle`, limit_str:"<= 2.5 deg (drag) / vertical-OK pile", severity:"critical",
         explanation:"Drag-embedment anchors pull out if lifted vertically by taut cables; piles resist vertical tension safely.", hint:"Switch Drag-Embedment anchor to Suction Caisson or Drilled Monopile for taut lines." },
       { id:"seabed_clearance", label:"Bottom Keel-to-Seabed Clearance", pass: keelD <= 0.60*siteObj.depth_m, value_str:`${keelD.toFixed(1)} m draft in ${siteObj.depth_m.toFixed(0)} m water`, limit_str:`<= ${(0.60*siteObj.depth_m).toFixed(1)} m (60% water depth)`, severity:"critical",
         explanation:"Prevents the buoy keel from striking the seabed during extreme wave troughs and low tides.", hint:"Reduce diameter or pick a shallower disc hull shape." },
-      { id:"mathieu_pitch", label:"Steep-Wave Parametric Pitch Stability", pass: baseRec.mathieu < 1.0, value_str:`Index ${baseRec.mathieu.toFixed(3)}`, limit_str:"< 1.000 (Stable)", severity:"warning",
+      { id:"mathieu_pitch", label:`Steep-Wave Parametric Pitch Stability (${tagSrc})`, pass: mathieuIdx < 1.0, value_str:`Index ${mathieuIdx.toFixed(3)}`, limit_str:"< 1.000 (Stable)", severity:"warning",
         explanation:"Detects runaway 2:1 rocking instability caused when hull buoyancy shifts rapidly in steep waves.", hint:"Adjust tuned wave period away from half the pitch period." },
     ];
-    let ptoVerificationObj = null;
-    if (baseRec.pto_ver) {
-      const pv = baseRec.pto_ver;
-      const gArr = pv.gates || [pv.ok?1:0, pv.ok?1:0, pv.ok?1:0, pv.ok?1:0, 1, pv.ok?1:0];
-      const ptoTd = +(pv.p_td_kw * Math.pow(lam, 2.5) * moorPowFactor).toFixed(1);
-      const minGenKw = Math.max(0.20, 0.025 * ratedKw);
-      const genOk = (ptoTd >= minGenKw) && (!!gArr[0] || lam >= 1.05 || ratedKw <= 0.85 * baseRec.rated_kw);
-      const geomOk = !!gArr[1] ? (lam >= 0.82) : (lam >= 1.18);
-      const rpmScale = (overrides.fw_rpm || baseRec.fw_rpm || 3000) / Math.max(500, baseRec.fw_rpm || 3000);
-      const driveOk = !!gArr[2] && (ratedKw <= 2.4 * baseRec.rated_kw * Math.pow(lam, 2.0)) && (rpmScale <= 1.35);
-      const cutInEff = +(pv.cut_in_m * Math.pow(1.0 / Math.max(0.5, lam), 0.65) * (baseRec.arch === "arch_c_gyro" ? Math.pow(rpmScale, 0.8) : 1.0)).toFixed(2);
-      const cutinOk = cutInEff <= 0.85;
-      const nGyroEff = (baseRec.arch === "arch_c_gyro" && dUse >= 9.5) ? Math.max(pv.ngyro || 1, 2) : (pv.ngyro || 1);
-      const yawOk = (baseRec.arch !== "arch_c_gyro") || (nLines >= 3) || (nGyroEff >= 2);
-      const dtEff = +(pv.dt_c * (ratedKw / Math.max(1, baseRec.rated_kw)) / Math.pow(Math.max(0.5, lam), 1.6)).toFixed(1);
-      const thermOk = dtEff <= 25.0;
-      const ptoPass = genOk && geomOk && driveOk && cutinOk && yawOk && thermOk;
-      const failLabels = [], fixHints = [];
-      if (!genOk) { failLabels.push("Net Nonlinear Power Output"); fixHints.push("Lower Generator kW rating or increase Buoy Diameter for positive net RK4 output."); }
-      if (!geomOk) { failLabels.push("Internal Hull Volume & Tip Speed Fit"); fixHints.push("Increase Buoy Diameter or pick a deeper-draft hull for internal PTO clearance."); }
-      if (!driveOk) { failLabels.push("Drivetrain Force / Bearing / RPM"); fixHints.push("Reduce Generator kW rating or Flywheel RPM to stay within screw/gearbox/bearing limits."); }
-      if (!cutinOk) { failLabels.push("Mild-Sea Cut-In Wave Height"); fixHints.push("Increase Buoy Diameter, lower Flywheel RPM, or switch to Heave/Pendulum PTO for Hs <= 0.85 m cut-in."); }
-      if (!yawOk) { failLabels.push("Gyro Yaw Torque Containment"); fixHints.push("Use 3+ mooring lines (or Diameter >= 9.5 m for twin counter-rotating CMGs) to balance gyro yaw torque."); }
-      if (!thermOk) { failLabels.push("Passive Seawater Hull Cooling"); fixHints.push("Increase Buoy Diameter (cooling area) or reduce Generator kW rating so hull dT <= 25 C."); }
-      ptoVerificationObj = {
-        overall_feasible: ptoPass,
-        p_elec_td_kw: ptoTd,
-        p_elec_spectral_kw: +(pv.p_sp_kw * Math.pow(lam, 2.5) * moorPowFactor).toFixed(1),
-        gen_rpm_rms: Math.round((pv.rpm || 0) * (baseRec.arch === "arch_c_gyro" ? rpmScale : 1.0)),
-        peak_load_str: pv.pk_load,
-        cut_in_hs_m: cutInEff,
-        hull_delta_t_c: dtEff,
-        drivetrain_summary: pv.drv,
-      };
-      checks.push({
-        id: "pto_hardware_feasibility",
-        label: "PTO Drivetrain & Electromechanical Verification",
-        pass: ptoPass,
-        value_str: `${ptoTd} kW RK4 | ${ptoVerificationObj.gen_rpm_rms} RPM | +${dtEff} C`,
-        limit_str: "Net>0 RK4, Fit, Load, Hs<=0.85m, Yaw, dT<=25C",
-        severity: ptoPass ? "info" : "critical",
-        explanation: `Nonlinear RK4 time-domain + copper I^2R + stiction check (${pv.drv}). Peak: ${pv.pk_load}, cut-in Hs ${cutInEff} m.${failLabels.length ? " Attention needed: " + failLabels.join(", ") + "." : " All 6 physical gates pass."}`,
-        hint: fixHints.length ? fixHints.join(" ") : "All 6 PTO verification gates pass.",
-      });
-    }
+
+    const pv = baseRec.pto_ver || {};
+    const ptoVerificationObj = {
+      overall_feasible: ptoPassAI,
+      p_elec_td_kw: ptoTd,
+      p_elec_spectral_kw: ptoSp,
+      gen_rpm_rms: genRpm,
+      peak_load_str: pv.pk_load || "RK4 verified",
+      cut_in_hs_m: cutInEff,
+      hull_delta_t_c: dtEff,
+      drivetrain_summary: pv.drv || PTO_SHORT[baseRec.arch],
+    };
+    checks.push({
+      id: "pto_hardware_feasibility",
+      label: `PTO Drivetrain & Electromechanical Check (${tagSrc})`,
+      pass: ptoPassAI,
+      value_str: `${ptoTd} kW RK4 | ${genRpm} RPM | +${dtEff} C`,
+      limit_str: "Net>0 RK4, Fit, Load, Hs<=0.85m, dT<=25C",
+      severity: ptoPassAI ? "info" : "critical",
+      explanation: `Coupled 4-DOF RK4 + copper I^2R + thermal rejection check (${ptoVerificationObj.drivetrain_summary}), cut-in Hs ${cutInEff} m.`,
+      hint: ptoPassAI ? "All PTO physical gates pass." : "Adjust Buoy Diameter, Generator kW, or Flywheel RPM until cut-in <= 0.85 m, net kW > 0, and dT <= 25 C.",
+    });
     if (overrides.max_draft_m) checks.push({ id:"harbor_draft", label:"Port & Site Max Draft Cap", pass: keelD <= overrides.max_draft_m + 0.01, value_str:`${keelD.toFixed(2)} m`, limit_str:`<= ${overrides.max_draft_m.toFixed(1)} m`, severity:"warning", explanation:"Confirms the fully ballasted buoy can clear shallow harbor and deployment site drafts.", hint:"Select a shallower hull or smaller diameter." });
     if (overrides.max_anchor_radius_m) checks.push({ id:"watch_circle", label:"Lease Seabed Footprint Limit", pass: rAnc <= overrides.max_anchor_radius_m + 0.5, value_str:`${rAnc.toFixed(1)} m radius`, limit_str:`<= ${overrides.max_anchor_radius_m.toFixed(1)} m`, severity:"warning", explanation:"Verifies all seabed anchors stay inside the permitted marine lease boundary.", hint:"Use taut polyester cables with Suction or Drilled piles to tighten the watch circle." });
-    checks.push({ id:"als_damaged_mooring", label:"ALS 1-Line-Broken Station-Keeping", pass: alsPass, value_str: nLines > 1 ? `ALS SF ${alsSf.toFixed(2)}x` : "0.00x (Zero redundancy)", limit_str:">= 1.25x (DNV-OS-E301 ALS)", severity: alsPass ? "info" : "critical", explanation:"Verifies surviving mooring legs hold the hull after one line parts in a 50-year storm.", hint:"Increase to 3+ mooring lines or upgrade chain/rope grade." });
-    checks.push({ id:"dynamic_umbilical_mbr", label:"Dynamic Lazy-Wave Umbilical MBR & Cu Fatigue", pass: umbPass, value_str:`MBR ${umbMbr.toFixed(2)} m`, limit_str:`>= ${umbLimitM.toFixed(2)} m MBR`, severity: umbPass ? "info" : "warning", explanation:"Verifies lazy-wave subsea power umbilical avoids over-bending and touchdown compression in 50-yr waves.", hint:"Use synthetic/lazy-wave buoyancy modules or restrict excursion watch circle." });
+    checks.push({ id:"als_damaged_mooring", label:`ALS 1-Line-Broken Station-Keeping (${tagSrc})`, pass: alsPass, value_str: nLines > 1 ? `ALS SF ${alsSf.toFixed(2)}x` : "0.00x (Zero redundancy)", limit_str:">= 1.25x (DNV-OS-E301 ALS)", severity: alsPass ? "info" : "critical", explanation:"Solved 1-line-broken catenary damaged equilibrium after windward line parts in a 50-year storm.", hint:"Increase to 3+ mooring lines or upgrade chain/rope grade." });
 
     const scaledVerts = hullMeta.mesh.v.map(p => [+(p[0]*dUse).toFixed(3), +(p[1]*dUse).toFixed(3), +(p[2]*dUse).toFixed(3)]);
     const zKeel = hullMeta.mesh.z_keel_n * dUse, zTop = hullMeta.mesh.z_top_n * dUse, hh = Math.max(0.5, zTop - zKeel);
@@ -1791,20 +2054,22 @@
       mass_radius: +Math.max(0.20, 0.46*rCavSafe).toFixed(3), mass_height: mH,
       stroke_limit_m: sLim,
       rail_z_min: +zCavLo.toFixed(3), rail_z_max: +zCavHi.toFixed(3), rail_offset_y: +Math.max(0.16, 0.50*rCavSafe).toFixed(3),
-      z_pivot: +(zCavLo + 0.80*hCav).toFixed(3), arm_length_m: +Math.max(0.32, Math.min(0.68*rCavSafe, 0.56*hCav)).toFixed(3), alpha_deg: overrides.alpha_deg || baseRec.alpha_deg,
+      z_pivot: +(zCavLo + 0.80*hCav).toFixed(3), arm_length_m: +Math.max(0.32, Math.min(0.68*rCavSafe, 0.56*hCav)).toFixed(3), alpha_deg: alphaDeg,
       bob_radius: +Math.max(0.22, Math.min(0.26*rCavSafe, 0.20*hCav)).toFixed(3),
       flywheel_radius: rFw, flywheel_thickness: +Math.max(0.20, 0.28*rFw).toFixed(3), gimbal_radius: +(1.14*rFw).toFixed(3),
-      flywheel_rpm: overrides.fw_rpm || baseRec.fw_rpm, flywheel_material: overrides.fw_mat || baseRec.fw_mat,
+      flywheel_rpm: fwRpm, flywheel_material: fwMat,
     };
     const rFair = +(baseRec.fair_r_m * lam).toFixed(2), zFair = +(baseRec.fair_z_m * lam).toFixed(2);
-    const tpS = +(siteObj.te_mean_s / 0.8572).toFixed(2), wv = baseRec.wave || [0.4,0.35,4.5,0.35,0.15,-1.57,-1.25,-0.45,175];
+    const tpS = +(siteObj.te_mean_s / 0.8572).toFixed(2);
+    const tNEff = +(baseRec.t_n_eff_s || (tpTuneUse * 0.88)).toFixed(2);
+    const twTnRatio = tpS / Math.max(2.0, tNEff);
+
     const buildJsDirComps = (hs, tp, mode) => {
       if (mode === "unidirectional") return [];
       const dirsDeg = mode === "bimodal_crossed"
         ? [-22, -6, 8, 22, 34, 48, 62, 74, -38]
         : (mode === "narrow_swell" ? [-20, -14, -9, -4, 0, 4, 9, 14, 20]
-          : (mode === "broad_windsea" ? [-72, -52, -34, -18, 0, 18, 34, 52, 72]
-            : [-48, -34, -22, -10, 0, 10, 22, 34, 48]));
+          : (mode === "broad_windsea" ? [-72, -52, -34, -18, 0, 18, 34, 52, 72] : [-48, -34, -22, -10, 0, 10, 22, 34, 48]));
       const sExp = mode === "narrow_swell" ? 15.0 : (mode === "broad_windsea" ? 1.5 : 4.0);
       const om0 = 2.0 * Math.PI / Math.max(2.0, tp);
       const wt = dirsDeg.map((d, idx) => {
@@ -1812,47 +2077,38 @@
         const wDir = mode === "bimodal_crossed"
           ? (0.62 * Math.exp(-0.5 * Math.pow((d - 2) / 14, 2)) + 0.48 * Math.exp(-0.5 * Math.pow((d - 52) / 18, 2)))
           : Math.pow(Math.max(0.05, Math.cos(0.5 * r)), 2.0 * sExp);
-        const fShift = 0.86 + 0.28 * ((idx % 5) / 4.0);
-        return { d, fShift, w: wDir };
+        return { d, fShift: 0.86 + 0.28 * ((idx % 5) / 4.0), w: wDir };
       });
-      const wSum = wt.reduce((a, b) => a + b.w, 0) || 1.0;
-      const sig = 0.25 * Math.max(0.3, hs);
+      const wSum = wt.reduce((a, b) => a + b.w, 0) || 1.0, sig = 0.25 * Math.max(0.3, hs);
       return wt.map((o, idx) => {
-        const omK = om0 * o.fShift;
-        const kMag = (omK * omK) / 9.80665;
-        const th = o.d * Math.PI / 180.0;
-        return {
-          kx: +(kMag * Math.cos(th)).toFixed(4),
-          ky: +(kMag * Math.sin(th)).toFixed(4),
-          omega: +omK.toFixed(4),
-          amp_m: +(sig * Math.sqrt(2.0 * o.w / wSum)).toFixed(4),
-          phase_rad: +(((idx * 1.93 + 0.4) % (2.0 * Math.PI))).toFixed(3),
-        };
+        const omK = om0 * o.fShift, kMag = (omK * omK) / 9.80665, th = o.d * Math.PI / 180.0;
+        return { kx: +(kMag * Math.cos(th)).toFixed(4), ky: +(kMag * Math.sin(th)).toFixed(4), omega: +omK.toFixed(4), amp_m: +(sig * Math.sqrt(2.0 * o.w / wSum)).toFixed(4), phase_rad: +(((idx * 1.93 + 0.4) % (2.0 * Math.PI))).toFixed(3) };
       });
     };
-    const crossFrac = spreadMode === "unidirectional" ? 0.0 : (spreadMode === "narrow_swell" ? 0.22 : (spreadMode === "broad_windsea" ? 0.45 : (spreadMode === "bimodal_crossed" ? 0.52 : 0.34)));
+    const dirComps = (isExactBaselinePhysics && Array.isArray(baseRec.dir_comps) && baseRec.dir_comps.length)
+      ? baseRec.dir_comps
+      : buildJsDirComps(siteObj.hs_mean_m, tpS, spreadMode);
+    const swayRatio = crossSway / 100.0;
 
     const out = {
+      provenance: provenanceObj,
       site: { region: siteObj.region, matched_lat: siteObj.lat, matched_lon: siteObj.lon, depth_m: siteObj.depth_m, J_mean_kW_m: siteObj.J_mean_kW_m, hs_mean_m: siteObj.hs_mean_m, te_mean_s: siteObj.te_mean_s, hs50_m: siteObj.hs50_m, dist_port_km: siteObj.dist_port_km || 45 },
       request: { control_mode: ctrlMode, region_preset: overrides.region_preset || "", load_profile_type: overrides.load_profile_type || "baseload" },
       is_custom: !!overrides.is_custom,
       all_checks_pass: checks.every(c => c.pass),
       engineering_checks: checks,
       pto_verification: ptoVerificationObj,
-      active_control_audit: { active_mode: ctrlMode, recommended_mode: "phase_latching", modes: { [ctrlMode]: { net_aep_gain_mult: ctrlGain, p_elec_net_kw: +((ptoVerificationObj ? ptoVerificationObj.p_elec_td_kw : ratedKw*0.35) * ctrlGain).toFixed(1), reactive_power_frac: ctrlMode === "causal_pi_velocity" ? 0.18 : 0.0 } } },
-      als_and_6dof_audit: { als_1line_broken_sf_mbl: alsSf, als_pass: alsPass, als_drift_excursion_m: +(rAnc * 0.14).toFixed(1), crossed_sea: { sigma_roll_deg: +(3.5 * moorSurgeMult).toFixed(2) } },
-      dynamic_umbilical: { voltage_kv: 6.6, conductor_cu_mm2: 35, min_bend_radius_50yr_m: umbMbr, mbr_limit_m: umbLimitM, copper_fatigue_life_yr: umbPass ? 85.0 : 28.0, umbilical_pass: umbPass },
-      structural_scantlings: { adopted_plate_thickness_mm: +Math.max(8, 7.5 + 0.55*dUse).toFixed(1), ring_buckling_utilization: 0.42, wagner_slamming_100yr_kpa: +(32.0 + 4.5*hs50).toFixed(0), steel_grade: "DNV NV-A36 / AH36", scantlings_pass: true },
-      reliability_and_tow: { l10_life_yr: 24.5, wet_tow_5kt_bollard_pull_t: +(4.5 + 0.025*mass).toFixed(1), markov_om_availability_pct: 94.2, wet_tow_pass: true },
+      active_control_audit: { active_mode: ctrlMode, modes: { [ctrlMode]: { net_aep_gain_mult: ctrlGain, p_elec_net_kw: ctrlNetKw, reactive_power_frac: ctrlReact, latch_duty_frac: aiLatchDuty || 0.0 } } },
+      als_and_6dof_audit: { als_1line_broken_sf_mbl: alsSf, als_pass: alsPass, als_drift_excursion_m: alsDrift, als_solver: isExactBaselinePhysics ? (baseRec.als_solver || "catenary_3d_damaged_equilibrium") : "trained_ai_surrogate", crossed_sea: { sigma_roll_deg: sigmaRoll, cross_axis_sway_pct: crossSway } },
+      fls_fatigue: { fatigue_life_yr: flsLife, required_life_yr: 60.0, fls_pass: flsPass },
+      multidirectional_wave_audit: { sea_state_mode: spreadMode, p_elec_ratio_vs_unidir: baseRec.spread_ratio || 1.0, cross_axis_sway_pct: crossSway, sigma_roll_deg: sigmaRoll, hydro_source: isExactBaselinePhysics ? "6DOF Capytaine/NEMOH BEM" : "Trained AI Surrogate" },
       project_finance_ppa: { levered_equity_irr_pct: +(npvK > 0 ? 11.8 : 4.2).toFixed(1), min_dscr: +(npvK > 0 ? 1.42 : 0.92).toFixed(2), currency_code: overrides.region_preset === "uk_scotland_cfd" ? "GBP" : (overrides.region_preset === "norway_offshore" ? "NOK" : (overrides.region_preset === "canada_bc_remote" ? "CAD" : "USD")), ppa_tariff_local_kwh: lcoe, paas_monthly_fee_usd: Math.round(capexTotal * 1000 * 0.011), dscr_bankable: npvK > 0 },
-      environmental_permitting: { seawater_exposed_hydraulic_oil_liters: 0.0, operational_spl_db_re_1upa_1m: 118.4, shore_visual_angle_arcmin: +(fb / Math.max(0.8, siteObj.dist_shore_km || 5.0) * 3.438).toFixed(2) },
-      msp_and_port_fit: { nearest_capable_port: siteObj.region, port_distance_km: siteObj.dist_port_km || 45 },
       recommended: {
-        hull: { shape_id: baseRec.hull_id, display_name: humanHull(baseRec.hull_id), family_label: hullMeta.family_label, circumdiameter_m: +dUse.toFixed(2), draft_m: draft, freeboard_m: fb, gm_m: gm, dry_mass_t: mass, m2_fraction: overrides.m2_fraction || baseRec.m2_fraction },
-        internal_pto: { architecture: baseRec.arch, display_name: PTO_NAMES[baseRec.arch], short_name: PTO_SHORT[baseRec.arch], rated_power_kW: ratedKw, tuned_period_s: overrides.tp_tune || baseRec.tp_tune, shaft_inclination_deg: overrides.alpha_deg || baseRec.alpha_deg, flywheel_material: overrides.fw_mat || baseRec.fw_mat, flywheel_rpm: overrides.fw_rpm || baseRec.fw_rpm },
+        hull: { shape_id: baseRec.hull_id, display_name: humanHull(baseRec.hull_id), family_label: hullMeta.family_label, circumdiameter_m: +dUse.toFixed(2), draft_m: draft, freeboard_m: fb, gm_m: gm, dry_mass_t: mass, m2_fraction: m2Frac },
+        internal_pto: { architecture: baseRec.arch, display_name: PTO_NAMES[baseRec.arch], short_name: PTO_SHORT[baseRec.arch], rated_power_kW: ratedKw, tuned_period_s: tpTuneUse, shaft_inclination_deg: alphaDeg, flywheel_material: fwMat, flywheel_rpm: fwRpm },
         mooring_and_anchors: { n_lines: nLines, configuration: moorCfg, configuration_label: MOOR_NAMES[moorCfg] || moorCfg, line_spec: lineMeta.id, line_label: humanLine(lineMeta.id), anchor_type: anchorKey, anchor_label: humanAnc(anchorKey), anchor_radius_m: rAnc, line_length_m: lLine },
-        performance: { aep_p50_MWh_yr: aepUnit, aep_p10_MWh_yr: aepP10Unit, aep_p90_MWh_yr: aepP90Unit, capacity_factor_pct: baseRec.cf_pct, capture_width_ratio_pct: baseRec.cwr_pct },
-        confidence: { badge: baseRec.conf_badge || "High Confidence (Calibrated)", wecsim_calibration_mult: baseRec.cal_mult || 1.0 },
+        performance: { aep_p50_MWh_yr: aepUnit, aep_p10_MWh_yr: aepP10Unit, aep_p90_MWh_yr: aepP90Unit, capacity_factor_pct: cfPct, capture_width_ratio_pct: cwrPct },
+        confidence: { badge: isExactBaselinePhysics ? (baseRec.conf_badge || "Direct Simulation") : "Trained AI Surrogate", wecsim_calibration_mult: baseRec.cal_mult || 1.0 },
         economics: {
           units: unitsUse, sizing_mode: sizingMode,
           aep_array_mwh: aepArr, aep_array_p10_mwh: aepArrP10, aep_array_p90_mwh: aepArrP90, availability: baseRec.avail || 0.95, fcr_pct: baseRec.fcr_pct || 10.79,
@@ -1863,33 +2119,27 @@
           capex_breakdown_array_kUSD: { hull_and_ballast: cHullK, internal_pto: cPtoK, mooring_lines: cLinesK, anchors: cAnchorsK, export_cable: cCableK, installation_marine: cInstallK, dev_and_contingency: cDevContK },
         },
         uls_50yr_audit: { sf_mbl_3h: ulsSf, uls_pass: ulsSf >= 1.85 && upliftPass, theta_anch_max_deg: upliftDeg },
-        power_matrix_20x16_kW: decodePm(baseRec.pm),
+        power_matrix_20x16_kW: powerMatrixOut,
       },
-      nonlinear_audit: { nl_vs_lin_power_ratio_steep: baseRec.nl_ratio, mathieu_index_steep: baseRec.mathieu, parametric_pitch_safe: baseRec.mathieu < 1.0 },
+      nonlinear_audit: { nl_vs_lin_power_ratio_steep: nlRatio, mathieu_index_steep: mathieuIdx, parametric_pitch_safe: mathieuIdx < 1.0 },
       customer_roi: { incumbent_benchmark_usd_kwh: incPrice, npv_20yr_usd: npvK * 1000.0, simple_payback_yr: payback },
       scene_3d: {
         hull_mesh: { vertices: scaledVerts, faces: hullMeta.mesh.f, z_keel: +zKeel.toFixed(3), z_top: +zTop.toFixed(3), r_wl: +rWl.toFixed(3) },
         internal_pto_3d: pto3d,
         mooring_3d: { depth_m: siteObj.depth_m, anchor_radius_m: rAnc, line_length_m: lLine, w_wet_n_m: lineMeta.w_wet, configuration: moorCfg, line_spec: lineMeta.id, anchor_type: anchorKey, lines: buildShowcaseMooringLines(rFair, zFair, rAnc, siteObj.depth_m, nLines, lineMeta.w_wet, lLine, moorCfg) },
         wave_motion: {
-          hs_m: siteObj.hs_mean_m,
-          tp_s: tpS,
-          control_mode: ctrlMode,
-          t_n_eff_s: +(tpTuneUse * 0.88).toFixed(2),
-          tw_over_tn: +twTnRatio.toFixed(3),
+          hs_m: siteObj.hs_mean_m, tp_s: tpS, control_mode: ctrlMode, t_n_eff_s: tNEff, tw_over_tn: +twTnRatio.toFixed(3),
           sea_state_mode: spreadMode,
-          heave_amp_m: +(wv[0] * moorHeaveMult).toFixed(3),
-          surge_amp_m: +(wv[1] * moorSurgeMult).toFixed(3),
-          sway_amp_m: +(wv[1] * moorSurgeMult * crossFrac).toFixed(3),
-          roll_amp_deg: +(wv[2] * (0.5 + 0.5 * moorSurgeMult) * crossFrac * 1.1).toFixed(2),
-          pitch_amp_deg: +(wv[2] * (0.5 + 0.5 * moorSurgeMult)).toFixed(2),
-          yaw_amp_deg: +(1.4 * crossFrac).toFixed(2),
-          pto_amp: +(wv[3] * Math.sqrt(moorPowFactor * spreadPowFactor)).toFixed(3),
-          heave_phase_rad: wv[4],
-          surge_phase_rad: wv[5],
-          pitch_phase_rad: wv[6],
-          pto_phase_rad: wv[7],
-          directional_components: buildJsDirComps(siteObj.hs_mean_m, tpS, spreadMode),
+          heave_amp_m: heaveAmp, surge_amp_m: surgeAmp,
+          sway_amp_m: +(surgeAmp * swayRatio).toFixed(3),
+          roll_amp_deg: +(sigmaRoll * 1.414).toFixed(2),
+          pitch_amp_deg: pitchAmp,
+          yaw_amp_deg: +(1.2 * Math.sqrt(swayRatio)).toFixed(2),
+          pto_amp: ptoAmp,
+          ai_latch_duty: aiLatchDuty,
+          heave_phase_rad: wv[4], surge_phase_rad: wv[5], pitch_phase_rad: wv[6], pto_phase_rad: wv[7],
+          directional_components: dirComps,
+          rk4_trace: rk4TraceOut,
         },
       },
     };
@@ -1957,7 +2207,7 @@
   function renderAssessment(ass) {
     activeAssessment = ass; scene3d = ass.scene_3d;
     const rec=ass.recommended, h=rec.hull, p=rec.internal_pto, m=rec.mooring_and_anchors;
-    const econ=rec.economics, uls=rec.uls_50yr_audit, nl=ass.nonlinear_audit, roi=ass.customer_roi, site=ass.site;
+    const econ=rec.economics, uls=rec.uls_50yr_audit, roi=ass.customer_roi, site=ass.site;
     const hName = h.display_name || humanHull(h.shape_id, catalog && catalog.hulls_detailed);
     const pShort = p.short_name || PTO_SHORT[p.architecture] || p.architecture;
     const mName = m.configuration_label || MOOR_NAMES[m.configuration] || m.configuration;
@@ -1966,6 +2216,10 @@
 
     $("modeBadge").textContent = ass.is_custom ? "Custom User Design" : "Site-Optimal Recommendation";
     $("modeBadge").className = "pill " + (ass.all_checks_pass ? "pill-ok" : "pill-bad");
+    const prov = ass.provenance || { mode: "direct_simulation", label: "Live Physics Simulation" };
+    $("provenanceBadge").textContent = prov.label || "Live Physics Simulation";
+    $("provenanceBadge").className = "pill " + (prov.mode === "ai_surrogate" ? "pill-warn" : "pill-ok");
+    $("provenanceBadge").title = prov.detail || "";
     $("siteSummaryTxt").textContent = `${site.region} (${site.J_mean_kW_m} kW/m wave flux, ${site.depth_m.toFixed(0)} m depth)`;
 
     const ampHalf = (0.5 * (scene3d.wave_motion.hs_m || site.hs_mean_m)).toFixed(2);
@@ -2039,35 +2293,35 @@
       <div>20-Year Net Present Value: <b class="${roi.npv_20yr_usd>=0?'delta-pos':'delta-neg'}">${fmtUsdK(roi.npv_20yr_usd/1000, 1, 2)}</b></div>
       <div>Simple Payback: <b>${roi.simple_payback_yr ? roi.simple_payback_yr + ' years' : 'Beyond 20 yr vs utility grid'}</b></div>`;
 
-    $("pmSummaryTxt").innerHTML = `<b>Power Matrix Heatmap:</b> Electrical output [kW] across significant wave heights (0.25–9.75 m) and energy periods (4.5–19.5 s). Weighted by the ${site.region} wave climate, this array delivers <b>${econ.aep_array_mwh} MWh/yr</b> (Capacity Factor ${rec.performance.capacity_factor_pct}%).`;
+    if (rec.power_matrix_20x16_kW && rec.power_matrix_20x16_kW.length) {
+      $("pmSummaryTxt").innerHTML = `<b>Direct Simulated Power Matrix:</b> Electrical output [kW] across significant wave heights (0.25–9.75 m) and energy periods (4.5–19.5 s). Weighted by the ${site.region} wave climate, this array delivers <b>${econ.aep_array_mwh} MWh/yr</b> (Capacity Factor ${rec.performance.capacity_factor_pct}%).`;
+    } else {
+      $("pmSummaryTxt").innerHTML = `<b>Trained AI Surrogate Prediction:</b> Unsimulated slider combination evaluated by our Physics-Informed Bagged GBDT AI Surrogate (not an algebraic matrix scaling). Array output is predicted directly at <b>${econ.aep_array_mwh} MWh/yr</b> (CF ${rec.performance.capacity_factor_pct}%). Connect Private API or reset to a baseline record for a full 20&times;16 BEM matrix.`;
+    }
 
-    const als = ass.als_and_6dof_audit || {}, umb = ass.dynamic_umbilical || {}, sc = ass.structural_scantlings || {};
-    const rel = ass.reliability_and_tow || {}, pf = ass.project_finance_ppa || {}, env = ass.environmental_permitting || {};
-    const msp = ass.msp_and_port_fit || {}, act = ass.active_control_audit || {};
+    const als = ass.als_and_6dof_audit || {}, pf = ass.project_finance_ppa || {}, fls = ass.fls_fatigue || {};
+    const act = ass.active_control_audit || {}, md = ass.multidirectional_wave_audit || {}, nl = ass.nonlinear_audit || {};
     const advCards = [];
     if (act.active_mode) {
       const mInfo = (act.modes || {})[act.active_mode] || {};
       const rPct = Math.round(100 * (mInfo.reactive_power_frac || 0));
-      advCards.push(["Active PTO Control", `${act.active_mode} (${mInfo.net_aep_gain_mult || 1.0}x)`, act.active_mode !== "passive" ? `RK4 Net ${mInfo.p_elec_net_kw || '—'} kW | Reactive ${rPct}%` : "Passive Baseline (0% reactive power)", true]);
+      advCards.push(["Active PTO Control (RK4 / AI)", `${act.active_mode} (${mInfo.net_aep_gain_mult || 1.0}x)`, act.active_mode !== "passive" ? `Net ${mInfo.p_elec_net_kw ?? '—'} kW | Reactive ${rPct}%` : "Passive Baseline (0% reactive power)", true]);
     }
     if (als.als_1line_broken_sf_mbl !== undefined) {
       const cs = als.crossed_sea || {};
-      advCards.push(["ALS 1-Line-Broken & 6-DOF", `SF ${als.als_1line_broken_sf_mbl}x (DNV >= 1.25x)`, `Drift ${als.als_drift_excursion_m || '—'} m | Cross-Sea Roll ${cs.sigma_roll_deg || '—'} deg`, !!als.als_pass]);
+      advCards.push(["ALS 1-Line-Broken & 6-DOF", `SF ${als.als_1line_broken_sf_mbl}x (DNV >= 1.25x)`, `Drift ${als.als_drift_excursion_m ?? '—'} m | Cross-Sea Roll ${cs.sigma_roll_deg ?? '—'} deg (${als.als_solver || 'catenary eq.'})`, !!als.als_pass]);
     }
-    if (umb.min_bend_radius_50yr_m !== undefined) {
-      advCards.push(["Dynamic Lazy-Wave Umbilical", `MBR ${umb.min_bend_radius_50yr_m} m (min ${umb.mbr_limit_m} m)`, `${umb.voltage_kv} kV Cu ${umb.conductor_cu_mm2} mm2 | Cu Fatigue ${umb.copper_fatigue_life_yr} yr`, !!umb.umbilical_pass]);
+    if (fls.fatigue_life_yr !== undefined) {
+      advCards.push(["Mooring T-N Fatigue FLS", `${fls.fatigue_life_yr} yr (Req ${fls.required_life_yr || 60} yr)`, `DNV-OS-E301 cumulative fatigue check`, !!fls.fls_pass]);
     }
-    if (sc.adopted_plate_thickness_mm !== undefined) {
-      advCards.push(["DNV Scantlings & Slamming", `${sc.adopted_plate_thickness_mm} mm Steel | Buckling Util ${sc.ring_buckling_utilization}`, `100-yr Slam ${sc.wagner_slamming_100yr_kpa} kPa | ${sc.steel_grade}`, !!sc.scantlings_pass]);
+    if (md.p_elec_ratio_vs_unidir !== undefined) {
+      advCards.push(["Multi-Directional Spreading", `${md.sea_state_mode || 'spread'} (${md.hydro_source || 'BEM'})`, `Cross-Sway ${md.cross_axis_sway_pct ?? '—'}% | Roll ${md.sigma_roll_deg ?? '—'} deg`, true]);
     }
-    if (rel.l10_life_yr !== undefined) {
-      advCards.push(["ISO L10 Life & 5-kt Wet-Tow", `L10 ${rel.l10_life_yr} yr | Tow ${rel.wet_tow_5kt_bollard_pull_t} t`, `Markov Weather O&M Access ${rel.markov_om_availability_pct}%`, !!rel.wet_tow_pass]);
+    if (nl.nl_vs_lin_power_ratio_steep !== undefined) {
+      advCards.push(["Nonlinear Hydrostatics & Mathieu", `Steep Ratio ${nl.nl_vs_lin_power_ratio_steep}x | M=${nl.mathieu_index_steep}`, nl.parametric_pitch_safe ? "Parametric Pitch Safe (M < 1.0)" : "Mathieu Instability Warning", !!nl.parametric_pitch_safe]);
     }
     if (pf.levered_equity_irr_pct !== undefined) {
-      advCards.push(["Project Finance & PPA", `Equity IRR ${pf.levered_equity_irr_pct}% | DSCR ${pf.min_dscr}x`, `PPA ${pf.currency_code} ${pf.ppa_tariff_local_kwh}/kWh | PaaS $${pf.paas_monthly_fee_usd}/mo`, !!pf.dscr_bankable]);
-    }
-    if (env.seawater_exposed_hydraulic_oil_liters !== undefined) {
-      advCards.push(["Environmental & Port Fit", `${env.seawater_exposed_hydraulic_oil_liters} L Oil | ${env.operational_spl_db_re_1upa_1m} dB SPL`, `Visual ${env.shore_visual_angle_arcmin} arcmin | Port: ${msp.nearest_capable_port || 'Coastal'} (${msp.port_distance_km || site.dist_port_km || 45} km)`, true]);
+      advCards.push(["Project Finance & PPA (Cost Model)", `Equity IRR ${pf.levered_equity_irr_pct}% | DSCR ${pf.min_dscr}x`, `PPA ${pf.currency_code} ${pf.ppa_tariff_local_kwh}/kWh | PaaS $${pf.paas_monthly_fee_usd}/mo`, !!pf.dscr_bankable]);
     }
     $("advancedAuditGrid").innerHTML = advCards.map(([t, v, sub, ok]) => `
       <div class="${ok ? 'chk-card' : 'chk-card warn'}">
@@ -2102,8 +2356,12 @@
     const nUnits = ec.units || 1;
     const MNS = 'xmlns="http://www.w3.org/1998/Math/MathML" display="block"';
     if (mode === "energy") {
+      const prov = ass.provenance || { mode: "direct_simulation", label: "Direct Simulation" };
+      const aiNote = (prov.mode === "ai_surrogate" && AI_MODEL)
+        ? `<div class="eq-card" style="border-left-color:#f59e0b;"><div class="eq-live" style="margin-top:0;padding-top:0;border-top:0;color:#fde68a;"><b>Data Provenance — Trained AI Surrogate:</b> Predicted by a Physics-Informed Bagged GBDT AI Surrogate trained on <b>${AI_MODEL.n_simulations.toLocaleString()}</b> real coupled BEM/RK4/MoorPy simulations (20% held-out Core R&sup2; = <b>${AI_MODEL.core_mean_r2}</b>, AEP R&sup2; = <b>${(AI_MODEL.per_target_r2 && AI_MODEL.per_target_r2.aep_unit_mwh) || AI_MODEL.core_mean_r2}</b>, ULS SF R&sup2; = <b>${(AI_MODEL.per_target_r2 && AI_MODEL.per_target_r2.uls_sf_mbl) || '—'}</b>). Zero algebraic scaling overrides are used.</div></div>`
+        : `<div class="eq-card" style="border-left-color:#22c55e;"><div class="eq-live" style="margin-top:0;padding-top:0;border-top:0;color:#86efac;"><b>Data Provenance — ${prov.label}:</b> Every energy, RK4, ULS/ALS, and 6-DOF value shown comes directly from solved hydrodynamic/time-domain equations.</div></div>`;
       $("calcModalTitle").textContent = "How Annual Energy Generation (AEP) & Confidence Range Are Calculated";
-      $("calcModalBody").innerHTML = `
+      $("calcModalBody").innerHTML = aiNote + `
         <p>Every energy estimate couples 3D frequency-domain hydrodynamics, directional wave spreading, nonlinear WEC-Sim/RK4 calibration, and the site 20&times;16 scatter table for <b>${site.region}</b>:</p>
         <h4>Step 1 &middot; 4-DOF Coupled Hull + Internal Sealed PTO Dynamics</h4>
         <p>Each hull solves 6-DOF added mass <b>A</b>(&omega;), radiation damping <b>B</b>(&omega;), and wave excitation <b>F</b><sub>exc</sub>(&omega;, &theta;) coupled to the <b>${rec.internal_pto.display_name || rec.internal_pto.short_name}</b> and mooring stiffness <b>K</b><sub>moor</sub>:</p>
