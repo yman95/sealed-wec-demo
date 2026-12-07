@@ -177,6 +177,20 @@
     border-radius: 7px; padding: 7px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
   }
   .mob-toggle-btn.open { border-color: var(--accent); background: rgba(37,99,235,0.22); color: #fff; }
+  .guide-highlight {
+    box-shadow: inset 0 0 0 2px #38bdf8, 0 0 24px rgba(56,189,248,0.55) !important;
+    border-color: #38bdf8 !important;
+  }
+  .guide-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:8px; flex-wrap:wrap; }
+  .guide-step-pill { font-size:11px; font-weight:700; padding:2px 9px; border-radius:999px; background:rgba(56,189,248,0.16); color:var(--accent); border:1px solid rgba(56,189,248,0.4); }
+  .guide-card-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin:8px 0 4px; }
+  .guide-mini { background:#0b1322; border:1px solid var(--border); border-radius:7px; padding:8px 10px; font-size:12px; color:#cbd5e1; }
+  .guide-mini b { color:var(--accent); display:block; margin-bottom:2px; font-size:12px; }
+  .guide-foot { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:14px; flex-wrap:wrap; }
+  .guide-dots { display:flex; gap:6px; align-items:center; }
+  .guide-dot { width:8px; height:8px; border-radius:50%; background:#334155; cursor:pointer; }
+  .guide-dot.active { background:var(--accent); width:18px; border-radius:999px; }
+  @media (max-width: 640px) { .guide-card-grid { grid-template-columns: 1fr; } }
   @media (max-width: 1120px) {
     header { height: auto; padding: 8px 12px; flex-wrap: wrap; gap: 8px; }
     .mob-panel-bar { display: flex; }
@@ -209,6 +223,7 @@
   </div>
   <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);">
     <span id="statusText"><span class="status-dot"></span>Ready</span>
+    <button class="hud-btn" id="btnOpenGuide" title="Open interactive workspace tour">? Guide</button>
     <button class="hud-btn" id="btnConnectApi">Connect Private API</button>
     <button class="hud-btn" id="btnExportZip" style="background:#065f46;border-color:#10b981;color:#fff;">Export .ZIP Pre-FEED</button>
   </div>
@@ -543,6 +558,26 @@
       </div>
     </div>
   </aside>
+</div>
+
+<!-- FIRST-VISIT INTERACTIVE WORKSPACE GUIDE MODAL -->
+<div class="modal-bg" id="guideModal" style="z-index:85;background:rgba(2,6,23,0.68);">
+  <div class="modal-card" style="max-width:620px;max-height:86vh;overflow-y:auto;">
+    <div class="guide-head">
+      <span class="guide-step-pill" id="guideStepBadge">Step 1 of 4</span>
+      <span style="font-size:11px;color:var(--muted);">Quick Orientation · Reopen anytime via <b>? Guide</b></span>
+    </div>
+    <h3 id="guideTitle">Welcome to Sealed-WEC 3D Co-Design Studio</h3>
+    <div id="guideBody"></div>
+    <div class="guide-foot">
+      <div class="guide-dots" id="guideDots"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-secondary" id="btnGuideSkip" style="width:auto;padding:7px 12px;">Skip Tour</button>
+        <button class="btn btn-secondary" id="btnGuidePrev" style="width:auto;padding:7px 12px;">Previous</button>
+        <button class="btn btn-primary" id="btnGuideNext" style="width:auto;padding:7px 14px;">Next &rarr;</button>
+      </div>
+    </div>
+  </div>
 </div>
 
 <!-- HOW ENERGY & COST ARE CALCULATED MODAL -->
@@ -2346,7 +2381,14 @@
         <div>Buoy Mass: ${fmtD(cmp.delta_dry_mass_t,' t',true)} | Footprint: ${fmtD(cmp.delta_anchor_radius_m,' m',true)}</div>
         <div>Storm Safety: ${fmtD(cmp.delta_uls_sf,'x')} | 20-Yr NPV: ${fmtDK(cmp.delta_npv_kUSD,false)}</div>`;
     } else {
-      $("deltaSummaryBox").textContent = "Showing the lowest-cost site-optimal design. Change any hull, drive, or mooring setting above to compare energy, cost, and safety deltas live.";
+      $("deltaSummaryBox").innerHTML = `
+        <div><b>Optimal Design:</b> ${hName} + ${pShort} <span class="pill pill-ok" style="font-size:10px;padding:1px 6px;margin-left:4px;">Baseline</span></div>
+        <div style="margin-top:5px;">Annual Energy: <b>${econ.aep_array_mwh} MWh/yr</b> <span style="color:var(--muted);">(${p10A}–${p90A})</span></div>
+        <div>Gross LCOE: <b>$${econ.lcoe_usd_kwh.toFixed(3)}/kWh</b>${lnorm.lcoe_delivered_usd_kwh !== undefined ? ` | Delivered LCOE: <b>$${lnorm.lcoe_delivered_usd_kwh.toFixed(3)}/kWh</b>` : ''}</div>
+        <div>Upfront CAPEX: <b>${fmtUsdK(econ.capex_total_kUSD, 1, 2)}</b> | Active Units: <b>${econ.units || 1}x</b></div>
+        <div>Buoy Mass: <b>${h.dry_mass_t} t</b> | Footprint: <b>${m.anchor_radius_m} m</b></div>
+        <div>Storm ULS: <b>${uls.sf_mbl_3h.toFixed(2)}x</b>${als.als_1line_broken_sf_mbl !== undefined ? ` | ALS: <b>${Number(als.als_1line_broken_sf_mbl).toFixed(2)}x</b>` : ''} | 20-Yr NPV: <b class="${roi.npv_20yr_usd>=0?'delta-pos':'delta-neg'}">${fmtUsdK(roi.npv_20yr_usd/1000, 1, 2)}</b></div>
+        <div style="margin-top:5px;font-size:10.5px;color:var(--muted);">Adjust any hull, drive, or mooring setting above to see live deltas vs. this optimal baseline.</div>`;
     }
     drawWaveMap(); drawPowerMatrix(rec.power_matrix_20x16_kW); rebuildSceneBuffers(); updateCameraTargetForView(true);
   }
@@ -2641,6 +2683,93 @@
     $("btnExplainCost").onclick = () => openExplainModal("cost");
     $("btnCloseCalcModal").onclick = () => { $("calcModal").style.display = "none"; };
     $("calcModal").onclick = (e) => { if (e.target === $("calcModal")) $("calcModal").style.display = "none"; };
+
+    const GUIDE_STEPS = [
+      {
+        target: "#leftSidebar",
+        title: "Step 1 · Ocean Site, Mission & Wave Climate (Left Panel)",
+        html: `<p>Start here to choose a deployment location and array sizing target. Every optimal baseline comes directly from coupled hydrodynamic + storm mooring simulations.</p>
+          <div class="guide-card-grid">
+            <div class="guide-mini"><b>Wave Map &amp; Coastal Presets</b>Click any point on the North American coastal map or choose a curated site preset.</div>
+            <div class="guide-mini"><b>Use Case &amp; Array Units</b>Set off-grid aquaculture/microgrid vs. utility cable export, rated kW, and unit count.</div>
+            <div class="guide-mini"><b>Multi-Directional Spreading</b>Switch ERA5 Site-Auto directional spread, narrow swell, wind-sea, or crossed-sea regimes.</div>
+            <div class="guide-mini"><b>Find Optimal Buoy &amp; Mooring</b>Locks the lowest-LCOE configuration passing intact ULS &amp; 1-line-broken ALS storm checks.</div>
+          </div>`
+      },
+      {
+        target: ".viewport-wrap",
+        title: "Step 2 · 3D Cutaway Viewport & Wave Latching (Center)",
+        html: `<p>Inspect the hermetically sealed hull, internal moving PTO hardware, seabed catenary/taut mooring lines, and real-time multi-directional wave surface.</p>
+          <div class="guide-card-grid">
+            <div class="guide-mini"><b>Camera Controls</b>Left-drag to orbit, Right-drag (or Shift+Drag) to pan, and mouse wheel to zoom.</div>
+            <div class="guide-mini"><b>Buoy Cutaway vs. Full Mooring</b>Switch between close-up X-ray PTO inspection and full seabed anchor watch-circle views.</div>
+            <div class="guide-mini"><b>Hermetic Internal PTO</b>X-Ray Window reveals the sealed ballast &amp; moving mass/pendulum/flywheel with zero seawater inside.</div>
+            <div class="guide-mini"><b>Wave Latching &amp; Sea Elevation</b>Live badge tracks active phase-latching/declutching sync; color bar shows trough (-Hs/2) to crest (+Hs/2).</div>
+          </div>`
+      },
+      {
+        target: ".bottom-dock",
+        title: "Step 3 · Performance KPIs, Guardrails & Provenance (Bottom)",
+        html: `<p>Verify bankable energy, upfront cost breakdown, safety factors, and calculation transparency for every design.</p>
+          <div class="guide-card-grid">
+            <div class="guide-mini"><b>Provenance Pill (Header &amp; KPI)</b>Green = <b>Direct Simulation</b> (NEMOH · Capytaine · RK4 · MoorPy); Amber = <b>Trained AI Surrogate</b> (${AI_MODEL ? AI_MODEL.n_simulations.toLocaleString() : '7,334'} Sims).</div>
+            <div class="guide-mini"><b>ⓘ How Calculated</b>Click inside the Energy or Cost KPI cards anytime to view exact MathML engineering equations.</div>
+            <div class="guide-mini"><b>4 Inspection Tabs</b>Switch between Safety Guardrails (ULS &amp; ALS), 20-Yr Cost &amp; ROI, 20&times;16 Power Matrix, and 6-DOF/FLS Audits.</div>
+            <div class="guide-mini"><b>Database &amp; IP Scope</b>Public demo bundles 18/280 representative shapes across 10 showcase sites; full 280-hull &amp; 60-site DBs run on the private engine.</div>
+          </div>`
+      },
+      {
+        target: "#rightSidebar",
+        title: "Step 4 · Customize Buoy & Step 3 Comparison (Right Panel)",
+        html: `<p>Experiment freely with hull geometry, buoy width, PTO architecture, control strategy, and mooring lines (1–6 legs).</p>
+          <div class="guide-card-grid">
+            <div class="guide-mini"><b>Hull, Power Drive &amp; Mooring Tabs</b>Change diameter, tuned period, phase-latching/WaveSpring control, line count, and cable grade.</div>
+            <div class="guide-mini"><b>Apply Custom Design</b>Runs live physics (with Private API) or instant Physics-Informed Bagged GBDT AI Surrogate inference offline.</div>
+            <div class="guide-mini"><b>Step 3 · Optimal vs. Custom</b>Displays the full Site-Optimal baseline metrics on load &amp; reset, or live +/- deltas whenever you customize.</div>
+            <div class="guide-mini"><b>Reset to Site-Optimal Design</b>Instantly restores the winning optimal buoy, KPIs, 3D scene, and Step 3 baseline summary.</div>
+          </div>`
+      }
+    ];
+    let guideIdx = 0;
+    function clearGuideHighlight() {
+      document.querySelectorAll(".guide-highlight").forEach(el => el.classList.remove("guide-highlight"));
+    }
+    function renderGuideStep(idx) {
+      guideIdx = Math.max(0, Math.min(GUIDE_STEPS.length - 1, idx));
+      const st = GUIDE_STEPS[guideIdx];
+      clearGuideHighlight();
+      const tgt = document.querySelector(st.target);
+      if (tgt) tgt.classList.add("guide-highlight");
+      $("guideStepBadge").textContent = `Step ${guideIdx + 1} of ${GUIDE_STEPS.length}`;
+      $("guideTitle").textContent = st.title;
+      $("guideBody").innerHTML = st.html;
+      $("btnGuidePrev").disabled = guideIdx === 0;
+      $("btnGuideNext").innerHTML = (guideIdx === GUIDE_STEPS.length - 1) ? "Start Exploring &check;" : "Next &rarr;";
+      $("guideDots").innerHTML = GUIDE_STEPS.map((_, i) => `<span class="guide-dot ${i===guideIdx?'active':''}" data-gidx="${i}"></span>`).join("");
+      $("guideDots").querySelectorAll(".guide-dot").forEach(d => {
+        d.onclick = () => renderGuideStep(parseInt(d.dataset.gidx, 10));
+      });
+    }
+    function openGuide(startIdx = 0) {
+      renderGuideStep(startIdx);
+      $("guideModal").style.display = "flex";
+    }
+    function closeGuide(markSeen = true) {
+      $("guideModal").style.display = "none";
+      clearGuideHighlight();
+      if (markSeen) { try { localStorage.setItem("wec_studio_guide_v1_seen", "1"); } catch (e) {} }
+    }
+    $("btnOpenGuide").onclick = () => openGuide(0);
+    $("btnGuidePrev").onclick = () => renderGuideStep(guideIdx - 1);
+    $("btnGuideNext").onclick = () => { if (guideIdx >= GUIDE_STEPS.length - 1) closeGuide(true); else renderGuideStep(guideIdx + 1); };
+    $("btnGuideSkip").onclick = () => closeGuide(true);
+    $("guideModal").onclick = (e) => { if (e.target === $("guideModal")) closeGuide(true); };
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("guideModal").style.display === "flex") closeGuide(true); });
+    window._maybeShowFirstVisitGuide = () => {
+      let seen = false;
+      try { seen = localStorage.getItem("wec_studio_guide_v1_seen") === "1"; } catch (e) {}
+      if (!seen) openGuide(0);
+    };
     const toggleMobSide = (sideId, btnId, otherSideId, otherBtnId) => {
       const s = $(sideId), b = $(btnId), os = $(otherSideId), ob = $(otherBtnId);
       const willOpen = s.classList.contains("mob-collapsed");
@@ -2757,6 +2886,7 @@
   }
 
   initWebGL(); wireEvents(); requestAnimationFrame(renderFrame); bootShowcase();
+  if (window._maybeShowFirstVisitGuide) window._maybeShowFirstVisitGuide();
 })();
 </script>
 </body>
