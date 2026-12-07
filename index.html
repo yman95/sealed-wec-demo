@@ -2026,7 +2026,12 @@
     });
     if (overrides.max_draft_m) checks.push({ id:"harbor_draft", label:"Port & Site Max Draft Cap", pass: keelD <= overrides.max_draft_m + 0.01, value_str:`${keelD.toFixed(2)} m`, limit_str:`<= ${overrides.max_draft_m.toFixed(1)} m`, severity:"warning", explanation:"Confirms the fully ballasted buoy can clear shallow harbor and deployment site drafts.", hint:"Select a shallower hull or smaller diameter." });
     if (overrides.max_anchor_radius_m) checks.push({ id:"watch_circle", label:"Lease Seabed Footprint Limit", pass: rAnc <= overrides.max_anchor_radius_m + 0.5, value_str:`${rAnc.toFixed(1)} m radius`, limit_str:`<= ${overrides.max_anchor_radius_m.toFixed(1)} m`, severity:"warning", explanation:"Verifies all seabed anchors stay inside the permitted marine lease boundary.", hint:"Use taut polyester cables with Suction or Drilled piles to tighten the watch circle." });
-    checks.push({ id:"als_damaged_mooring", label:`ALS 1-Line-Broken Station-Keeping (${tagSrc})`, pass: alsPass, value_str: nLines > 1 ? `ALS SF ${alsSf.toFixed(2)}x` : "0.00x (Zero redundancy)", limit_str:">= 1.25x (DNV-OS-E301 ALS)", severity: alsPass ? "info" : "critical", explanation:"Solved 1-line-broken catenary damaged equilibrium after windward line parts in a 50-year storm.", hint:"Increase to 3+ mooring lines or upgrade chain/rope grade." });
+    const alsHint = (nLines <= 2)
+      ? "Increase to 3 or 4+ mooring lines for redundant 1-line-broken station-keeping."
+      : (nLines === 3
+        ? "Already using 3 lines: increase to 4 or 6 mooring lines, switch to compliant semi-taut/taut polyester rope, or upgrade chain MBL grade."
+        : "Upgrade chain/rope MBL grade, switch to compliant polyester rope, or increase to 6 mooring lines.");
+    checks.push({ id:"als_damaged_mooring", label:`ALS 1-Line-Broken Station-Keeping (${tagSrc})`, pass: alsPass, value_str: nLines > 1 ? `ALS SF ${alsSf.toFixed(2)}x` : "0.00x (Zero redundancy)", limit_str:">= 1.25x (DNV-OS-E301 ALS)", severity: alsPass ? "info" : "critical", explanation:"Solved 1-line-broken catenary damaged equilibrium after windward line parts in a 50-year storm.", hint: alsHint });
 
     const scaledVerts = hullMeta.mesh.v.map(p => [+(p[0]*dUse).toFixed(3), +(p[1]*dUse).toFixed(3), +(p[2]*dUse).toFixed(3)]);
     const zKeel = hullMeta.mesh.z_keel_n * dUse, zTop = hullMeta.mesh.z_top_n * dUse, hh = Math.max(0.5, zTop - zKeel);
